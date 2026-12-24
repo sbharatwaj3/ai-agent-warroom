@@ -1,0 +1,65 @@
+"""GPT through the Codex CLI. Flags: docs/cli-flags-verified.md."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from crucible.contracts import AgentId, AgentVisualState
+
+from .base import CliProvider, ProcessResult, Turn
+
+
+class CodexTurn(Turn):
+    last_error: str | None = None
+
+    def feed(self, obj: dict) -> None:
+        item = obj.get("item", {})
+        match obj.get("type"), item.get("type"):
+            case "item.started", "web_search":
+                self.state(AgentVisualState.SEARCHING_WEB)  # the query is still empty here
+            case "item.completed", "web_search":
+                action = item.get("action") or {}
+                if action.get("url"):
+                    self.search("fetch", action["url"])
+                elif query := item.get("query") or action.get("query"):
+                    self.search("search", query)
+            case "item.completed", ("agent_message" | "reasoning"):
+                self.new_block()
+                self.say(item.get("text", ""))
+                self.flush()
+            case "turn.failed", _:
+                self.error = str(obj.get("error", {}).get("message") or "the turn failed")
+            case "error", _:
+                self.last_error = obj.get("message")  # may be a retry notice; only fatal if the run is
+
+    def raw_answer(self, proc: ProcessResult, files: Path) -> Any:
+        out = files / "answer.json"
+        if proc.returncode == 0 and out.is_file():
+            return out.read_text(encoding="utf-8", errors="replace").strip()
+        self.error = self.last_error
+        return None
+
+
+class GptProvider(CliProvider):
+    agent_id = AgentId.GPT
+    binary = "codex"
+    install = "npm install -g @openai/codex"
+    login = "codex login"
+    model_env = "CRUCIBLE_GPT_MODEL"
+    turn_class = CodexTurn
+
+    def build_command(self, files: Path, schema: dict, *, web_research: bool, effort: str) -> list[str]:
+        schema_file = files / "schema.json"
+        schema_file.write_text(json.dumps(schema), encoding="utf-8")
+        level = {"standard": "medium", "max": "xhigh"}.get(effort, effort)
+        return [
+            "exec", "-", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
+            "--ignore-user-config",
+            "--disable", "apps", "--disable", "plugins", "--disable", "shell_tool",
+            "-c", f'web_search="{"live" if web_research else "disabled"}"',
+            "-c", f'model_reasoning_effort="{level}"',
+            *(["-m", self.model] if self.model else []),
+            "--output-schema", str(schema_file), "-o", str(files / "answer.json"),
+        ]
