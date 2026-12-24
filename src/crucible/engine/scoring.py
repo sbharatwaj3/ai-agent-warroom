@@ -28,29 +28,39 @@ def tally(
 ) -> Tally:
     """Borda count over rivals' ballots only: a voter's points for its own concept do not count."""
 
+    def rival_ballots(slot: str) -> list[RankedBallot]:
+        return [b for b in ballots if b.voter != authors[slot]]
+
     def points(slot: str) -> int:
-        return sum(
-            len(authors) - 1 - ranking(b).index(slot) for b in ballots if b.voter != authors[slot]
-        )
+        return sum(len(authors) - 1 - ranking(b).index(slot) for b in rival_ballots(slot))
+
+    def average_points(slot: str) -> float:
+        """An absent voter's concept is ranked by one rival more than the others; that must not help it."""
+        return round(points(slot) / max(1, len(rival_ballots(slot))), 6)
 
     def rival_mean(slot: str, axis_weights: dict[str, float]) -> float:
-        cards = [b.axis_scores[slot] for b in ballots if b.voter != authors[slot] and slot in b.axis_scores]
+        cards = [b.axis_scores[slot] for b in rival_ballots(slot) if slot in b.axis_scores]
         if not cards:
             return 0.0
         return round(sum(weighted(card, axis_weights) for card in cards) / len(cards), 6)
 
+    uneven = len({len(rival_ballots(slot)) for slot in authors}) > 1
+    tie = "a tie on average points" if uneven else "a tie on points"
     # Each criterion is "higher is better"; the first one that separates the top two decides.
     criteria = [
-        ("points from rivals", points),
         (
-            "a tie on points, broken by rivals' scores for originality and utility",
+            "average points per rival ballot, as not everyone voted" if uneven else "points from rivals",
+            average_points,
+        ),
+        (
+            f"{tie}, broken by rivals' scores for originality and utility",
             lambda slot: rival_mean(slot, {"originality": 0.5, "utility": 0.5}),
         ),
         (
-            "a tie on points and scores, broken by fewest fatal attacks left standing",
+            f"{tie} and scores, broken by fewest fatal attacks left standing",
             lambda slot: -len([a for a in standing(slot, attacks) if a.severity == "FATAL"]),
         ),
-        ("a tie on points, broken by rivals' weighted score over all axes", lambda s: rival_mean(s, weights)),
+        (f"{tie}, broken by rivals' weighted score over all axes", lambda s: rival_mean(s, weights)),
         ("a complete tie, settled by slot order", lambda slot: -GREEK_SLOTS.index(slot)),
     ]
     marks = {slot: [criterion(slot) for _, criterion in criteria] for slot in authors}
