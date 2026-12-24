@@ -3,12 +3,12 @@
 import json
 
 import pytest
-from crucible.engine.replay import ReplaySession
-from crucible.engine.store import Store
 from typer.testing import CliRunner
 
 from crucible import cli, runtime
 from crucible.contracts import ArenaMode, IdeationBrief
+from crucible.engine.replay import ReplaySession
+from crucible.engine.store import Store
 from crucible.tui import WarRoomApp
 
 runner = CliRunner()
