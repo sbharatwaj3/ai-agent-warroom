@@ -3,8 +3,11 @@
 import asyncio
 import json
 import re
+import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -39,10 +42,12 @@ from crucible.contracts import (
     find_concept_slots,
     find_doomed_slot,
 )
-from crucible.engine import CrucibleEngine, answers, scoring
+from crucible.engine import CrucibleEngine, answers, scoring, session, tournament
 from crucible.engine.exports import RunResult, slugify
 from crucible.engine.replay import ReplaySession
 from crucible.engine.store import Store, export_run
+from crucible.prompts import TemplateCompiler
+from crucible.providers.mock_provider import MockProvider
 
 CLAUDE, GEMINI, GPT = AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT
 WEIGHTS = MODE_RULES[ArenaMode.WARROOM].weights
@@ -89,7 +94,37 @@ def test_points_for_a_voters_own_concept_are_ignored():
     tally = scoring.tally(ballots, AUTHORS, [], WEIGHTS)
     assert tally.points == {"α": 1, "β": 2, "γ": 0}
     assert tally.order == ["β", "α", "γ"]
-    assert "points" in tally.decided_by
+    assert tally.decided_by == "points from rivals"
+
+
+def test_an_absent_voters_concept_gains_nothing():
+    # GPT did not vote. Its γ was ranked by two rivals, the others by one each; a raw sum favours γ.
+    ballots = [ballot(CLAUDE, "β", "γ", "α"), ballot(GEMINI, "β", "γ", "α")]
+    tally = scoring.tally(ballots, AUTHORS, [], WEIGHTS)
+    assert tally.points == {"α": 0, "β": 2, "γ": 2}
+    assert tally.order == ["β", "γ", "α"]
+    assert tally.decided_by == "average points per rival ballot, as not everyone voted"
+
+
+def test_a_tie_on_averages_is_called_that():
+    ballots = [ballot(CLAUDE, "α", "γ", "β"), ballot(GEMINI, "β", "γ", "α")]  # α 0, β 0, γ 2
+    assert scoring.tally(ballots, AUTHORS, [], WEIGHTS).order[0] == "γ"
+    ballots = [ballot(CLAUDE, "β", "γ", "α"), ballot(GEMINI, "γ", "α", "β")]  # β 2/1, γ 3/2, α 1/1
+    assert scoring.tally(ballots, AUTHORS, [], WEIGHTS).order == ["β", "γ", "α"]
+    ballots = [ballot(CLAUDE, "γ", "β", "α", γ=(5, 5, 5, 5)), ballot(GEMINI, "α", "β", "γ", α=(9, 9, 9, 9))]
+    tied_pair = scoring.tally([ballots[0].model_copy(update={"voter": GPT}), ballots[1]], AUTHORS, [], WEIGHTS)
+    assert tied_pair.order[0] == "α"  # α (0+2)/2, β 1/1, γ 0/1
+    assert tied_pair.decided_by.startswith("a tie on average points, broken by rivals' scores")
+
+
+def test_rival_scores_are_averaged_not_summed():
+    # α, β and γ all average one point; α has two lukewarm cards, β a single warm one.
+    ballots = [
+        ballot(CLAUDE, "α", "β", "γ", β=(8, 8, 8, 8)),
+        ballot(GEMINI, "β", "γ", "α", α=(5, 5, 5, 5)),
+        ballot(GPT, "γ", "α", "β", α=(5, 5, 5, 5)),
+    ]
+    assert scoring.tally(ballots, AUTHORS, [], WEIGHTS).order[0] == "β"
 
 
 def test_two_finalists_score_one_and_zero():
@@ -117,7 +152,7 @@ def test_tie_breaks_on_rivals_originality_and_utility_ignoring_self_scores():
     tally = scoring.tally(ballots, AUTHORS, [], WEIGHTS)
     assert set(tally.points.values()) == {1}
     assert tally.order == ["γ", "α", "β"]
-    assert "originality" in tally.decided_by
+    assert tally.decided_by == "a tie on points, broken by rivals' scores for originality and utility"
 
 
 def test_then_on_fewest_fatal_attacks_that_were_not_overruled():
@@ -128,18 +163,18 @@ def test_then_on_fewest_fatal_attacks_that_were_not_overruled():
     ]
     tally = scoring.tally(tied(), AUTHORS, attacks, WEIGHTS)
     assert tally.order[0] == "β"
-    assert "fatal" in tally.decided_by.lower()
+    assert tally.decided_by == "a tie on points and scores, broken by fewest fatal attacks left standing"
 
 
 def test_then_on_weighted_axis_mean_then_on_slot_order():
     ballots = tied(claude={"β": (5, 5, 9, 9)}, gemini={"γ": (5, 5, 5, 5)}, gpt={"α": (5, 5, 5, 5)})
     tally = scoring.tally(ballots, AUTHORS, [], WEIGHTS)
     assert tally.order == ["β", "α", "γ"]
-    assert "weighted" in tally.decided_by
+    assert tally.decided_by == "a tie on points, broken by rivals' weighted score over all axes"
 
     tally = scoring.tally(tied(), AUTHORS, [], WEIGHTS)
     assert tally.order == ["α", "β", "γ"]
-    assert "slot order" in tally.decided_by
+    assert tally.decided_by == "a complete tie, settled by slot order"
 
 
 def test_no_ballots_still_yields_a_winner_and_says_so():
@@ -403,6 +438,45 @@ def test_other_processes_can_read_and_write_during_a_live_run(store, tmp_path):
     store.append_event(run_id, event(3, "run_completed"))
     assert len(store.load_events(run_id)) == 3
     assert len(store.list_runs()) == 2
+
+
+@pytest.mark.parametrize("lock", ["BEGIN EXCLUSIVE", "BEGIN IMMEDIATE"])  # SQLite itself only waits for the first
+def test_opening_a_new_database_waits_for_another_process_that_holds_it(tmp_path, lock):
+    path = tmp_path / "new.db"
+    other = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    other.execute(lock)
+    release = threading.Timer(0.4, lambda: other.execute("COMMIT"))
+    release.start()
+    store = Store(path)
+    release.join()
+    other.close()
+    assert store._db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    store.close()
+
+
+def test_a_locked_database_delays_events_without_stalling_or_losing_them(store, tmp_path):
+    run_id = store.create_run(IdeationBrief(topic="x"), mock=False)
+    other = sqlite3.connect(tmp_path / "crucible.db", isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    began = time.monotonic()
+    refused = 0
+    for n in range(1, 21):
+        try:
+            store.append_event(run_id, event(n, "agent_state"))
+        except sqlite3.Error:
+            refused += 1
+    assert refused
+    assert time.monotonic() - began < 1.5  # twenty events, not twenty waits
+    other.execute("COMMIT")
+    other.close()
+    assert [e.seq for e in store.load_events(run_id)] == list(range(1, 21))
+
+
+def test_closing_a_store_that_cannot_save_does_not_raise(store):
+    run_id = store.create_run(IdeationBrief(topic="x"), mock=False)
+    store.append_event(run_id, event(1))
+    store._db.execute("DROP TABLE events")
+    store.close()
 
 
 def test_run_ids_are_unique_readable_and_resolvable(store):
@@ -671,6 +745,32 @@ async def test_jump_backwards_rebuilds_from_the_first_event(store):
     assert seen == events[:5] + events
 
 
+async def test_a_jump_from_the_last_event_still_works(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, sleep=FakeSleep())
+    seen = []
+
+    async def on_event(event):
+        seen.append(event)
+        if len(seen) == len(events):
+            session.jump_to_round(RoundKind.DIVERGE)
+
+    await session.run(on_event)
+    assert seen == events * 2
+
+
+async def test_a_jump_after_the_end_does_nothing_and_leaves_no_trace(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, sleep=(sleep := FakeSleep()))
+    seen, on_event = collector()
+    await session.run(on_event)
+    waited = sleep.total
+    session.jump_to_round(RoundKind.RED_TEAM)
+    await session.run(on_event)  # the same session can play again, from the top and at normal pace
+    assert seen == events * 2
+    assert sleep.total == pytest.approx(waited * 2)
+
+
 # ---------------------------------------------------------------- tournament: stubs
 
 
@@ -732,6 +832,7 @@ class StubProvider:
         self.chatter = chatter
         self.prompts = {kind: [] for kind in RoundKind}
         self.web = {}
+        self.limits = set()
         self.blocked = asyncio.Event()
         self.cancelled = 0
 
@@ -744,6 +845,7 @@ class StubProvider:
         kind = next(k for k, model in MODEL_OF.items() if model is response_model)
         self.prompts[kind].append(prompt)
         self.web[kind] = web_research
+        self.limits.add((effort, timeout_seconds))
         await self._chat(on_event)
         if self.block.get(kind, 0) > 0:
             self.block[kind] -= 1
@@ -822,11 +924,13 @@ def rulings(ruling, *attack_ids):
 class Arena:
     """One engine with its stubs, plus shortcuts for asking what happened."""
 
-    def __init__(self, store, runs_dir, *, mode=ArenaMode.WARROOM, agents=tuple(AgentId), seed=7, web=True, **kw):
+    def __init__(
+        self, store, runs_dir, *, mode=ArenaMode.WARROOM, agents=tuple(AgentId), seed=7, web=True, brief=None, **kw
+    ):
         self.store = store
         self.compiler = StubCompiler()
         self.providers = {a: StubProvider(a, **kw.pop(a.value, {})) for a in agents}
-        brief = IdeationBrief(topic="Tools for fog", mode=mode, web_research=web)
+        brief = IdeationBrief(topic="Tools for fog", mode=mode, web_research=web, **(brief or {}))
         self.engine = CrucibleEngine(
             brief, self.providers, self.compiler, store=store, runs_dir=runs_dir, seed=seed, reveal_pause=0, **kw
         )
@@ -909,6 +1013,7 @@ PAYLOAD_KEYS = {
     "run_error": {"fatal"},
     "run_completed": {"export_dir", "duration_ms"},
 }  # fmt: skip
+ANONYMOUS_IN_SYNTHESIS = {"agent_stream_chunk", "web_search"}
 HAS_AGENT = {"agent_state", "agent_stream_chunk", "web_search", "attack_beam", "tribunal_ruling", "vote_cast"}
 HAS_SLOT = {
     "pitch_submitted", "attack_beam", "concept_killed", "concept_mutated", "tribunal_ruling", "champion_crowned",
@@ -919,7 +1024,9 @@ def assert_well_formed(events):
     for e in events:
         assert set(e.payload) == PAYLOAD_KEYS[e.event_type], e.event_type
         json.dumps(e.payload)  # plain data only: no enums, no models
-        if e.event_type in HAS_AGENT:
+        if e.event_type in ANONYMOUS_IN_SYNTHESIS and e.round_kind == RoundKind.SYNTHESIS:
+            assert e.agent is None, e
+        elif e.event_type in HAS_AGENT:
             assert e.agent is not None, e
         if e.event_type in HAS_SLOT:
             assert e.target_slot in tuple("αβγδεζ"), e
@@ -953,7 +1060,7 @@ async def test_full_run(arena, store, mode):
     assert sorted(a.of("finalists_masked")[0].payload["labels"].values()) == [F1, F2, F3]
     assert result.champion.slot_id == a.of("champion_crowned")[0].target_slot
     assert result.blueprint.codename == result.champion.codename
-    assert result.blueprint.origin_agent == result.champion.author
+    assert result.blueprint.origin_agent == result.champion.author == result.written_by
     assert result.blueprint.saving_critic_agent not in (None, result.champion.author)
     assert store.load_events(result.run_id) == a.events
     assert store.list_runs()[0].status == "completed"
@@ -980,6 +1087,37 @@ async def test_without_web_research_nothing_promises_the_web(arena):
     lit = {e.rule for e in a.of("rule_triggered")}
     assert not lit & {RuleCode.LIVE_WEB_SCOUT, RuleCode.CLONE_HUNT, RuleCode.CITATION_REQUIRED}
     assert not any(any(p.web.values()) for p in a.providers.values())
+
+
+async def test_the_brief_decides_effort_time_and_web(arena):
+    a = await arena(brief={"effort": "max", "timeout_seconds_per_turn": 77}, mode=ArenaMode.TRIBUNAL).run()
+    for provider in a.providers.values():
+        assert provider.limits == {("max", 77)}
+        assert all(provider.web.values())  # the finals too: judges are told to check claims
+
+
+async def test_a_provider_that_ignores_its_own_limit_is_cut_off(arena, monkeypatch):
+    monkeypatch.setattr(session, "GRACE_SECONDS", 0.05)
+    assert_grace = {"timeout_seconds_per_turn": 0}
+    a = await arena(brief=assert_grace, gpt={"block": {RoundKind.RED_TEAM: 1}}).run()
+    assert a.providers[GPT].cancelled == 1
+    assert a.errors() == [(GPT, False)]
+    assert "no answer after" in a.of("run_error")[0].summary
+
+
+async def test_repeated_searches_are_shown_once(arena):
+    a = arena()
+    gpt = a.providers[GPT]
+
+    async def chat(on_event):
+        for query in ("fog", "fog", "lamp", "fog"):
+            await on_event(gpt._event("web_search", url_or_query=query, payload={"kind": "search"}))
+        await on_event(gpt._event("web_search", url_or_query="fog", payload={"kind": "fetch"}))
+
+    gpt._chat = chat
+    await a.run()
+    seen = [(e.url_or_query, e.payload["kind"]) for e in a.of("web_search", agent=GPT, round_kind=RoundKind.RED_TEAM)]
+    assert seen == [("fog", "search"), ("lamp", "search"), ("fog", "search"), ("fog", "fetch")]
 
 
 async def test_agent_states_fit_the_round(arena):
@@ -1045,7 +1183,7 @@ async def test_nothing_before_the_unmask_reveals_an_author(arena):
     assert not any("author" in json.dumps(e.payload) for e in early)
     # The blueprint is usually written by the champion's author, so nobody may stand out in that round.
     synthesis = [e for e in early if e.round_kind == RoundKind.SYNTHESIS]
-    assert {e.event_type for e in synthesis} == {"round_started", "rule_triggered", "agent_state"}
+    assert {e.event_type for e in synthesis} == {"round_started", "rule_triggered", "agent_state", "web_search"}
     assert {(e.agent, e.visual_state) for e in synthesis if e.agent} == {
         (agent, AgentVisualState.DRAFTING) for agent in AgentId
     }
@@ -1093,17 +1231,83 @@ async def test_attack_order_shown_to_an_author_does_not_group_attackers(arena):
     assert len(seen) > 2 and len(numbering) > 6
 
 
-async def test_streamed_text_never_quotes_a_codename_or_slot_in_rounds_1_and_3(arena):
-    chatter = ["plain thought", "I call it FOGLIGHT", "or moth", "trap maybe", "slot β is mine", "Foglight Two"]
-    a = await arena(claude={"chatter": chatter[:2] + chatter[4:]}, gemini={"chatter": chatter[:1] + chatter[2:4]}).run()
-    for kind in (RoundKind.DIVERGE, RoundKind.MUTATE_OR_KILL):
-        texts = [e.detail for e in a.of("agent_stream_chunk", round_kind=kind)]
-        assert texts.count("plain thought") == 2
-        assert "I call it FOGLIGHT" not in texts and "Foglight Two" not in texts
-        assert "or moth" not in texts and "trap maybe" not in texts  # a name split over two chunks
-        assert "slot β is mine" not in texts
-    live = [e.detail for e in a.of("agent_stream_chunk", round_kind=RoundKind.RED_TEAM, agent=CLAUDE)]
-    assert "slot β is mine" in live
+async def test_no_streamed_text_in_the_rounds_about_an_agents_own_concepts(arena):
+    chatter = {"chatter": ["plain thought", "I call it Foglight"]}
+    a = await arena(claude=chatter, gemini=chatter, gpt=chatter).run()
+    kinds = {e.round_kind for e in a.of("agent_stream_chunk")}
+    assert kinds == {RoundKind.RED_TEAM, RoundKind.BLIND_FINALS, RoundKind.SYNTHESIS}
+    states = {e.summary for e in a.of("agent_state", round_kind=RoundKind.DIVERGE, agent=CLAUDE)}
+    assert len(states) == 3 and all(len(text.split()) > 1 for text in states if text)
+
+
+async def test_searches_and_states_that_name_an_own_concept_are_not_passed_on(arena):
+    a = arena()
+    claude = a.providers[CLAUDE]
+
+    async def chat(on_event):
+        S = AgentVisualState
+        await on_event(claude._event("web_search", url_or_query="is fog-light taken", payload={"kind": "search"}))
+        await on_event(claude._event("web_search", url_or_query="lamps", payload={"kind": "search"}))
+        await on_event(claude._event("agent_state", visual_state=S.DRAFTING, summary="rescuing Foglight now"))
+
+    claude._chat = chat
+    await a.run()
+    third = [e for e in a.events if e.agent == CLAUDE and e.round_kind == RoundKind.MUTATE_OR_KILL]
+    assert [e.url_or_query for e in third if e.event_type == "web_search"] == ["lamps"]
+    drafting = [e for e in third if e.visual_state == AgentVisualState.DRAFTING]
+    assert len(drafting) == 1 and "Foglight" not in drafting[0].summary and drafting[0].summary
+
+
+async def test_synthesis_stays_alive_without_naming_the_writer(arena):
+    chatter = {"chatter": ["weighing the lamp", "as Claude I would", "GPT-5 here", "ask gemini"]}
+    a = await arena(claude=chatter, gemini=chatter, gpt=chatter).run()
+    early = [e for e in a.before_unmask() if e.round_kind == RoundKind.SYNTHESIS]
+    assert [e.detail for e in early if e.event_type == "agent_stream_chunk"] == ["weighing the lamp"]
+    assert [e.agent for e in early if e.event_type == "web_search"] == [None]
+
+
+WINDOW = 40
+
+
+def squeezed(text):
+    return " ".join(text.casefold().split())
+
+
+def texts_in(value):
+    if isinstance(value, str):
+        yield squeezed(value)
+    elif isinstance(value, dict | list):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from texts_in(item)
+
+
+@pytest.mark.parametrize("mode", list(ArenaMode))
+async def test_with_real_prompts_no_agent_is_seen_saying_its_own_concept(store, tmp_path, mode):
+    providers = {agent: MockProvider(agent, speed=0) for agent in AgentId}
+    brief = IdeationBrief(topic="Tools for programmers", mode=mode)
+    engine = CrucibleEngine(
+        brief, providers, TemplateCompiler(), store=store, runs_dir=tmp_path / "runs", mock=True, seed=3, reveal_pause=0
+    )
+    events, on_event = collector()
+    await asyncio.wait_for(engine.run(on_event), 25)
+    assert_well_formed(events)
+    assert not [e for e in events if e.event_type == "run_error"]
+
+    own = {agent: set() for agent in AgentId}
+    pitches = {e.target_slot: e.payload for e in events if e.event_type == "pitch_submitted"}
+    for c in engine.result.concepts:
+        # Not its citations: pages it opened are shown live by design, and no pitch event carries them.
+        fields = [c.model_dump(mode="json", exclude={"cited_existing_tools"}), pitches[c.slot_id]]
+        for text in texts_in(fields):
+            own[c.author].update(text[i : i + WINDOW] for i in range(len(text) - WINDOW + 1))
+    unmask = next(i for i, e in enumerate(events) if e.event_type == "champion_unmasked")
+    checked = 0
+    for e in events[:unmask]:
+        if e.agent:
+            for text in texts_in([e.summary, e.detail, e.url_or_query or "", e.payload]):
+                checked += 1
+                assert not any(window in text for window in own[e.agent]), (e.agent, e.event_type, text)
+    assert checked > 100
 
 
 async def test_text_is_live_in_round_2(arena):
@@ -1146,7 +1350,12 @@ async def test_a_second_illegal_verdict_falls_back_to_the_weaker_concept(arena):
     own = [c for c in a.engine.result.concepts if c.author == GPT]
     dead, kept = sorted(own, key=lambda c: c.alive)
     assert dead.integrity <= kept.integrity
-    assert kept.codename in CODENAMES[GPT] and kept.mutation_log == []
+    assert kept.codename in CODENAMES[GPT]
+    # Healed and annotated like the other survivors, so it does not stand out as the one whose author failed.
+    assert len(kept.mutation_log) == 1 and re.match(r"A\d+: ", kept.mutation_log[0])
+    assert "GPT" not in kept.mutation_log[0]
+    before = [e.payload["integrity_after"] for e in a.of("attack_beam", target_slot=kept.slot_id)][-1]
+    assert kept.integrity == before + 30
     hits = [x.killing_argument for x in a.engine.result.attacks if x.target_slot == dead.slot_id]
     assert any(hit in dead.killed_reason for hit in hits)  # reads like any other kill, so it gives nobody away
     assert len(a.of("concept_mutated")) == 3
@@ -1160,6 +1369,23 @@ async def test_a_broken_ballot_is_repaired_from_its_scores(arena):
     assert [labels[slot] for slot in cast["ranking"]] == [F2, F3, F1]
     assert {labels[slot]: card["focus"] for slot, card in cast["scores"].items()} == {F1: 1, F3: 9}
     assert a.errors() == [(GPT, False)]
+
+
+async def test_ballots_talk_about_codenames_not_labels(arena):
+    def wordy(prompt):
+        answer = vote(F2, F1, F3)
+        answer.decisive_rationale = "FINALIST-2 beats finalist 1."
+        answer.must_fix_before_build = "Finalist-2 needs a lens."
+        return answer
+
+    a = await arena(gpt={"script": {RoundKind.BLIND_FINALS: wordy}}).run()
+    slots = {label: slot for slot, label in a.of("finalists_masked")[0].payload["labels"].items()}
+    one, two = (a.engine.result.concept(slots[label]).codename for label in (F1, F2))
+    assert a.of("vote_cast", agent=GPT)[0].payload["rationale"] == f"{two} beats {one}."
+    synthesis = next(c for c in a.compiler.calls if c["kind"] == RoundKind.SYNTHESIS)
+    assert f"{two} needs a lens." in [b.must_fix_before_build for b in synthesis["ballots"]]
+    exported = (Path(a.engine.result.export_dir) / "CHAMPION_BLUEPRINT.md").read_text("utf-8")
+    assert f"{two} needs a lens." in exported and "inalist-2" not in exported
 
 
 async def test_an_attacker_who_only_hits_illegal_targets_sits_out(arena):
@@ -1274,6 +1500,39 @@ async def test_directive_during_synthesis(arena, hard):
     assert directives_in(writer.prompts[RoundKind.SYNTHESIS][-1]) == ["one more thing" if hard else "release"]
 
 
+async def test_soft_directive_while_synthesis_is_restarting_still_counts(arena):
+    a = arena()
+    blocked, cleaning, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    def slow_to_stop(provider):
+        real = provider.invoke_structured
+
+        async def invoke(**kwargs):
+            if kwargs["response_model"] is ChampionSynthesisResponse and not finish.is_set():
+                blocked.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaning.set()
+                    await finish.wait()
+            return await real(**kwargs)
+
+        provider.invoke_structured = invoke
+
+    for provider in a.providers.values():
+        slow_to_stop(provider)
+    run = a.start()
+    await blocked.wait()
+    await a.engine.inject_directive("turn", hard_steer=True)
+    await cleaning.wait()
+    await a.engine.inject_directive("softly", hard_steer=False)
+    finish.set()
+    await run
+    writer = a.providers[a.engine.result.written_by]
+    assert directives_in(writer.prompts[RoundKind.SYNTHESIS][-1]) == ["turn", "softly"]
+    assert a.errors() == []
+
+
 async def test_hard_steer_cancels_and_restarts_the_round(arena):
     a = arena(
         claude={"block": {RoundKind.RED_TEAM: 1}, "chatter": ["old thought"]},
@@ -1353,6 +1612,24 @@ async def test_directives_before_and_after_the_run(arena, store):
     assert "Too late" in a.events[-1].summary and a.events[-1].payload == {"fatal": False}
     assert_well_formed(a.events)
     assert store.load_events(a.engine.result.run_id) == recorded  # a finished record stays closed
+
+
+async def test_a_directive_after_the_end_waits_its_turn_behind_a_slow_ui(arena):
+    a = arena()
+    sent = False
+
+    async def on_event(event):
+        nonlocal sent
+        await asyncio.sleep(0)
+        a.events.append(event)
+        if event.event_type == "champion_unmasked" and not sent:
+            sent = True
+            await a.engine.inject_directive("late", hard_steer=False)
+
+    await asyncio.wait_for(a.engine.run(on_event), 20)
+    assert sent
+    assert [e.event_type for e in a.events[-2:]] == ["run_completed", "run_error"]
+    assert_well_formed(a.events)
 
 
 # ---------------------------------------------------------------- tournament: failures
@@ -1437,6 +1714,91 @@ async def test_two_failures_in_round_1_end_the_run_clearly(arena, store):
     run = store.list_runs()[0]
     assert run.status == "failed"
     assert store.load_events(run.run_id) == a.events
+
+
+async def test_a_validation_error_cannot_quote_the_answer_in_round_3(arena):
+    error = ProviderError("claude: no valid JSON: 1 validation error\nsurvivor.one_liner\n  input_value='A lamp...'")
+    a = await arena(claude={"script": {RoundKind.MUTATE_OR_KILL: error}}).run()
+    said = [e.summary for e in a.events if e.agent == CLAUDE]
+    assert any("1 validation error" in text for text in said)
+    assert not any("A lamp" in text for text in said)
+
+
+async def test_when_the_authors_attempt_fails_the_runner_up_writes(arena):
+    a = arena(**{agent.value: {"script": {RoundKind.SYNTHESIS: ProviderError("down")}} for agent in AgentId})
+    asked = []
+    for agent, provider in a.providers.items():
+        real = provider._chat
+
+        async def chat(on_event, agent=agent, provider=provider, real=real):
+            if provider.prompts[RoundKind.SYNTHESIS]:
+                asked.append(agent)
+            await real(on_event)
+
+        provider._chat = chat
+    await a.run()
+    assert asked == [a.authors[slot] for slot in a.engine.result.tally.order]
+    unnamed = [e.summary for e in a.before_unmask() if e.event_type == "run_error"]
+    assert ["next one takes over" in text for text in unnamed] == [True, True, False]
+    assert "assembled" in unnamed[-1]
+
+
+async def test_a_broken_synthesis_prompt_still_gives_a_blueprint(arena):
+    a = arena()
+
+    def broken(*args):
+        raise KeyError("template")
+
+    a.compiler.synthesis = broken
+    await a.run()
+    assert a.engine.result.written_by is None
+    assert a.events[-1].event_type == "run_completed"
+    assert a.errors() == [(None, False)]
+
+
+async def test_a_history_that_cannot_be_opened_is_a_clear_fatal_error(arena, store):
+    store._db.execute("DROP TABLE runs")
+    a = await arena().run()
+    assert [(e.event_type, e.payload) for e in a.events] == [("run_error", {"fatal": True})]
+    assert "history" in a.events[0].summary
+    assert a.engine.result is None
+    await a.engine.inject_directive("hello?", hard_steer=False)
+
+
+async def test_a_database_that_fails_at_the_end_does_not_cost_the_champion(arena, store):
+    a = arena()
+    original = a.on_event
+
+    async def on_event(event):
+        await original(event)
+        if event.event_type == "round_started" and event.round_kind == RoundKind.RED_TEAM:
+            store._db.execute("DROP TABLE events")
+            store._db.execute("DROP TABLE agent_stats")
+            store._db.commit()
+
+    await asyncio.wait_for(a.engine.run(on_event), 20)
+    assert a.events[-1].event_type == "run_completed"
+    folder = Path(a.engine.result.export_dir)
+    assert len(read_all(folder)) == 4
+    recorded = json.loads(read_all(folder)["TRANSCRIPT.json"])["events"]
+    assert recorded[-1]["event_type"] == "agent_state" and len(recorded) > 50
+    assert a.errors() == [(None, False)]
+    assert "history" in a.of("run_error")[0].summary
+
+
+async def test_finishing_is_tried_twice(arena, store, monkeypatch):
+    real, calls = store.finish_run, []
+
+    def busy_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args)
+
+    monkeypatch.setattr(store, "finish_run", busy_once)
+    a = await arena().run()
+    assert len(calls) == 2 and a.errors() == []
+    assert store.list_runs()[0].status == "completed"
 
 
 async def test_a_run_survives_everyone_failing_after_round_1(arena):
@@ -1596,6 +1958,17 @@ async def test_an_unwritable_runs_folder_does_not_lose_the_champion(arena, store
     assert a.of("run_completed")[0].payload["export_dir"] == ""
     assert "crucible export" in a.of("run_error")[0].summary
     export_run(store, a.engine.result.run_id, tmp_path / "elsewhere")
+
+
+async def test_a_disk_that_fills_up_does_not_stop_the_run(arena, store, monkeypatch):
+    def full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tournament, "write_files", full)
+    a = await arena().run()
+    assert a.events[-1].event_type == "run_completed"
+    assert "disk full" in a.of("run_error")[0].summary
+    assert store.load_result(a.engine.result.run_id)
 
 
 async def test_mock_runs_are_flagged_and_stay_off_the_leaderboard(arena, store):

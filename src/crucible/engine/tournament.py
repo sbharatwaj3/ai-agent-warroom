@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 from functools import partial
 from itertools import count
@@ -37,9 +38,12 @@ from crucible.contracts import (
 )
 
 from . import answers, scoring
-from .exports import AGENT_NAMES, RunResult, blueprint_from_pitch
+from .exports import AGENT_NAMES, RunResult, blueprint_from_pitch, write_files
 from .session import Ask, LiveSession, Unplayable
-from .store import Store, export_run
+from .store import Store
+
+log = logging.getLogger(__name__)
+ASSEMBLED = "so it is assembled from the champion's own pitch"
 
 
 class CrucibleEngine(LiveSession):
@@ -158,6 +162,7 @@ class CrucibleEngine(LiveSession):
                 # Worded like any other kill: "its author failed" next to a named failure would unmask it.
                 dead.killed_reason = f"No answer to this: {blow.killing_argument}" if blow else "Too weak to go on."
                 dead.alive = False
+                self._keep_as_pitched(next(c for c in pair if c is not dead))
         # All kills, then all survivors: taking them pair by pair would show which two share an author.
         for concept in self.concepts:
             if not concept.alive:
@@ -182,6 +187,13 @@ class CrucibleEngine(LiveSession):
             verdict.most_useful_attack_id.strip().upper(),
             [step.attack_id.strip().upper() for step in verdict.mutations],
         )
+
+    def _keep_as_pitched(self, survivor: ConceptPitch) -> None:
+        """Same shape as a real mutation, so the survivor does not stand out next to its author's failure."""
+        blow = scoring.killing_attack(survivor.slot_id, self.attacks)
+        note = f"{blow.attack_id}: kept as pitched, with this objection open." if blow else "Kept as pitched."
+        survivor.mutation_log = [note]
+        self._change_integrity(survivor, MUTATION_HEAL)
 
     async def _cross_exam(self) -> None:
         authors = {c.slot_id: c.author for c in self._finalists()}
@@ -253,9 +265,10 @@ class CrucibleEngine(LiveSession):
 
         cast = await self._round(RoundKind.BLIND_FINALS, asks)
         slots = {label: slot for slot, label in labels.items()}
+        codenames = {c.finalist_label: c.codename for c in finalists}
         ballots = []
         for voter, ballot in cast.items():
-            ballots.append(_unmasked(ballot, voter, slots))
+            ballots.append(answers.unmask_ballot(ballot, voter, slots, codenames))
             ranking = scoring.ranking(ballots[-1])
             self._emit(
                 "vote_cast",
@@ -264,7 +277,7 @@ class CrucibleEngine(LiveSession):
                 payload={
                     "ranking": ranking,
                     "scores": ballots[-1].axis_scores,
-                    "rationale": ballot.decisive_rationale,
+                    "rationale": ballots[-1].decisive_rationale,
                 },
             )
             await self._pause()
@@ -290,13 +303,23 @@ class CrucibleEngine(LiveSession):
             anonymous = [b.model_copy(update={"voter": None}) for b in ballots]
             # Finalist labels are over: from here on everything is named by its Greek slot again.
             shown = [c.model_copy(update={"finalist_label": None}) for c in _masked([champion, *runners_up])]
-            prompt = self.compiler.synthesis(
-                self.brief, directives, shown[0], _masked_attacks(hits), anonymous, shown[1:]
-            )
+            try:
+                prompt = self.compiler.synthesis(
+                    self.brief, directives, shown[0], _masked_attacks(hits), anonymous, shown[1:]
+                )
+            except Exception as error:
+                log.exception("the synthesis prompt could not be built")
+                self._warn(f"The blueprint prompt could not be built ({type(error).__name__}), {ASSEMBLED}.")
+                return None, None
             ask = Ask(prompt, ChampionSynthesisResponse, read=lambda answer: answer)
             for writer in writers:
                 if answer := await self._turn(writer, RoundKind.SYNTHESIS, ask, attempt):
                     return writer, answer
+                if attempt.is_set():
+                    break
+                last = writer == writers[-1]
+                then = ASSEMBLED if last else "so the next one takes over"
+                self._warn(f"{'The last model' if last else 'A model'} could not write the blueprint, {then}.")
             return None, None
 
         announce = partial(self._announce_round, RoundKind.SYNTHESIS)
@@ -369,19 +392,22 @@ class CrucibleEngine(LiveSession):
         for agent in self.agents:
             self._emit("agent_state", agent=agent, visual_state=AgentVisualState.DONE)
         for agent, reason in self._failures.items():
-            summary = f"{AGENT_NAMES[agent]} could not write the blueprint: {reason}"
-            self._emit("run_error", agent=agent, summary=summary, payload={"fatal": False})
-        self._end("completed")
+            self._warn(f"{AGENT_NAMES[agent]} could not write the blueprint: {reason}", agent=agent)
+        unsaved = self._end("completed")
         if folder:
-            try:
-                export_run(self.store, self._run_id, Path(folder))
+            try:  # from memory, so the files exist even when the history is broken
+                write_files(self.result, self._stream.events, Path(folder))
             except OSError as error:
                 problem = error
         if problem:
-            summary = f"Could not write the files ({problem}). Try: crucible export {self._run_id} --out <folder>"
-            self._emit("run_error", summary=summary, payload={"fatal": False})
+            self._warn(f"Could not write the files ({problem}). Try: crucible export {self._run_id} --out <folder>")
+        if unsaved:
+            self._warn(f"This run could not be saved to the history ({unsaved}), so it cannot be replayed.")
         done = {"export_dir": folder, "duration_ms": self.result.duration_ms}
         self._emit("run_completed", summary=f"Saved to {folder}" if folder else "Finished", payload=done)
+
+    def _warn(self, summary: str, agent: AgentId | None = None) -> None:
+        self._emit("run_error", agent=agent, summary=summary, payload={"fatal": False})
 
     async def _reveal(self, event_type: EventType, concept: ConceptPitch, summary: str, **extra: Any) -> None:
         shown = {"codename": concept.codename, "one_liner": concept.one_liner, "integrity": concept.integrity}
@@ -418,15 +444,3 @@ def _masked(concepts: list[ConceptPitch]) -> list[ConceptPitch]:
 
 def _masked_attacks(attacks: list[AttackRecord]) -> list[AttackRecord]:
     return [a.model_copy(update={"attacker": None}) for a in attacks]
-
-
-def _unmasked(ballot: RankedBallot, voter: AgentId, slots: dict[str, str]) -> RankedBallot:
-    return ballot.model_copy(
-        update={
-            "voter": voter,
-            "first_place_slot": slots[ballot.first_place_slot],
-            "second_place_slot": slots[ballot.second_place_slot],
-            "third_place_slot": slots.get(ballot.third_place_slot, ""),
-            "axis_scores": {slots[label]: card for label, card in ballot.axis_scores.items()},
-        }
-    )
