@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -30,14 +31,30 @@ from crucible.contracts import (
 T = TypeVar("T", bound=BaseModel)
 
 STDERR_TAIL = 4000
+PIPE_GRACE = 1.0  # seconds for the pipes to drain once the CLI has exited
+MIN_RETRY_SECONDS = 20
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
-_AUTH_PROBLEM = re.compile(r"log ?in|logged in|auth|credential|unauthori[sz]ed|\b401\b", re.I)
+_AUTH_PROBLEM = re.compile(
+    r"\b(?:log ?in|logged[ -]?in|auth|authenticat\w*|authori[sz]ation|unauthori[sz]ed|credentials?|401)\b", re.I
+)
 
 
 @dataclass(frozen=True)
 class ProcessResult:
     returncode: int
     stderr_tail: str
+
+
+class SpawnError(OSError):
+    """The process could not be started."""
+
+
+class StreamTimeout(TimeoutError):
+    """Our own deadline passed; `stderr_tail` is what the CLI had said by then."""
+
+    def __init__(self, stderr_tail: str):
+        super().__init__("timed out")
+        self.stderr_tail = stderr_tail
 
 
 def child_env() -> dict[str, str]:
@@ -71,14 +88,24 @@ def resolve_command(name: str) -> list[str] | None:
     return unwrap_shim(Path(found)) if found else None
 
 
-def _tree_killer(pid: int) -> Callable[[], None]:
-    """Returns a function that kills `pid` and everything it spawned, even after `pid` has exited."""
+def _assign_to_job(kernel32, job, process) -> bool:
+    return bool(job and kernel32.AssignProcessToJobObject(job, process))
+
+
+def _attach(proc: asyncio.subprocess.Process) -> Callable[[], None]:
+    """Returns a function that kills `proc` and everything it spawned, even after `proc` has exited.
+
+    On Windows `proc` arrives suspended, so nothing can escape before it is in the job.
+    """
+
+    def kill_one() -> None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+
     if os.name != "nt":
         def kill_group() -> None:
-            try:
-                os.killpg(pid, signal.SIGKILL)  # pid leads its own session
-            except (ProcessLookupError, PermissionError):
-                pass
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)  # it leads its own session
 
         return kill_group
 
@@ -98,20 +125,30 @@ def _tree_killer(pid: int) -> Callable[[], None]:
         ]
 
     k = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
     k.CreateJobObjectW.restype = wintypes.HANDLE
     k.OpenProcess.restype = wintypes.HANDLE
     k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     k.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
 
+    handle = k.OpenProcess(0x0901, False, proc.pid)  # TERMINATE | SET_QUOTA | SUSPEND_RESUME
+    if not handle:
+        kill_one()  # it cannot be resumed either
+        raise SpawnError(f"could not open the new process (Windows error {ctypes.get_last_error()})")
     job = k.CreateJobObjectW(None, None)
-    limits = Limits(LimitFlags=0x2000)  # KILL_ON_JOB_CLOSE: also covers crucible itself dying
-    k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-    handle = k.OpenProcess(0x0101, False, pid)  # TERMINATE | SET_QUOTA
-    # shortcut: a grandchild spawned before this line would escape; needs CREATE_SUSPENDED if it ever does
-    k.AssignProcessToJobObject(job, handle)
+    if job:
+        limits = Limits(LimitFlags=0x2000)  # KILL_ON_JOB_CLOSE: also covers crucible itself dying
+        k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+    assigned = _assign_to_job(k, job, handle)
+    ntdll.NtResumeProcess(handle)
     k.CloseHandle(handle)
+    if not assigned:
+        if job:
+            k.CloseHandle(job)
+        return kill_one
 
     def kill_job() -> None:
         nonlocal job
@@ -121,6 +158,34 @@ def _tree_killer(pid: int) -> Callable[[], None]:
             job = None
 
     return kill_job
+
+
+async def _close(proc: asyncio.subprocess.Process) -> None:
+    """Drop the pipes, even ones an escaped process still holds, and collect the exit status."""
+    proc._transport.close()  # no public way to do this; also kills the child if it still runs
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(2):
+            await proc.wait()
+
+
+async def _spawn(cmd: list[str], **options: Any) -> tuple[asyncio.subprocess.Process, Callable[[], None]]:
+    creation = asyncio.ensure_future(asyncio.create_subprocess_exec(*cmd, **options))
+    try:
+        proc = await asyncio.shield(creation)
+    except asyncio.CancelledError:
+        # Let creation finish so there is something to kill.
+        with contextlib.suppress(OSError):
+            proc = await creation
+            _attach(proc)()
+            await _close(proc)
+        raise
+    except OSError as e:
+        raise SpawnError(str(e)) from e
+    try:
+        return proc, _attach(proc)
+    except BaseException:
+        await _close(proc)
+        raise
 
 
 async def run_streaming(
@@ -133,26 +198,25 @@ async def run_streaming(
     on_line: Callable[[str], Awaitable[None]],
 ) -> ProcessResult:
     """Run `cmd`, feed `stdin`, hand each stdout line to `on_line`. Kills the tree on any way out."""
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
+    proc, kill_tree = await _spawn(
+        cmd,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
         cwd=cwd,
         start_new_session=os.name != "nt",
-        creationflags=0x08000000 if os.name == "nt" else 0,  # CREATE_NO_WINDOW
+        creationflags=0x08000004 if os.name == "nt" else 0,  # CREATE_NO_WINDOW | CREATE_SUSPENDED
     )
-    kill_tree = _tree_killer(proc.pid)
     err = bytearray()
 
     async def feed() -> None:
         try:
             proc.stdin.write(stdin.encode("utf-8", errors="replace"))
             await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
+            proc.stdin.close()
+        except OSError:
             pass  # the child quit early; its exit status says why
-        proc.stdin.close()
 
     async def read_out() -> None:
         # Not readline(): it gives up on lines over 64 KB.
@@ -172,17 +236,36 @@ async def run_streaming(
             del err[:-STDERR_TAIL]
 
     tasks = [asyncio.ensure_future(c) for c in (feed(), read_out(), read_err())]
+    pipes = asyncio.gather(*tasks)
+
+    async def drained() -> bool:
+        return bool((await asyncio.wait([pipes], timeout=PIPE_GRACE))[0])
+
     try:
-        async with asyncio.timeout(timeout):
-            await asyncio.gather(*tasks)
-            await proc.wait()
+        async with asyncio.timeout(timeout) as deadline:
+            # Watch returncode: proc.wait() also waits for the pipes, which a grandchild may hold open.
+            while proc.returncode is None:
+                if pipes.done():
+                    pipes.result()  # surfaces an on_line error
+                    await asyncio.sleep(0.02)
+                else:
+                    await asyncio.wait([pipes], timeout=0.05)
+            if not await drained():
+                kill_tree()
+                if not await drained():  # the holder escaped the tree
+                    for fd in (1, 2):
+                        proc._transport.get_pipe_transport(fd).close()
+            await pipes
+    except TimeoutError:
+        if not deadline.expired():
+            raise  # on_line's own
+        raise StreamTimeout(err.decode("utf-8", errors="replace")) from None
     finally:
         kill_tree()
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        proc.stdin.close()
-        await proc.wait()
+        await asyncio.gather(pipes, *tasks, return_exceptions=True)
+        await _close(proc)
     return ProcessResult(proc.returncode, err.decode("utf-8", errors="replace"))
 
 
@@ -249,6 +332,10 @@ class Turn:
 
     def raw_answer(self, proc: ProcessResult, files: Path) -> Any:
         return self.answer_value
+
+    def complaint(self) -> str | None:
+        """What the CLI itself said went wrong, if anything."""
+        return self.error
 
     def emit(self, event_type: str, **fields: Any) -> None:
         self.events.append(ArenaEvent(timestamp_ms=0, event_type=event_type, agent=self.agent, **fields))
@@ -337,8 +424,12 @@ class CliProvider:
     def locate(self) -> list[str] | None:
         return resolve_command(self.binary)
 
-    def _fix_for_missing(self) -> str:
-        return f"{self.install}, then: {self.login}"
+    def _unavailable(self) -> tuple[str, str]:
+        """Why locate() found nothing, and what to do about it."""
+        fix = f"{self.install}, then: {self.login}"
+        if found := shutil.which(self.binary):
+            return f"`{self.binary}` is {Path(found).name}, but what it runs could not be worked out", fix
+        return f"`{self.binary}` was not found", fix
 
     async def invoke_structured(
         self,
@@ -357,19 +448,23 @@ class CliProvider:
         try:
             command = self.locate()
             if not command:
-                raise ProviderError(f"`{self.binary}` was not found. Fix: {self._fix_for_missing()}")
+                why, fix = self._unavailable()
+                raise ProviderError(f"{why}. Fix: {fix}")
             schema = strict_json_schema(response_model)
+            clock = asyncio.get_running_loop().time
+            deadline = clock() + timeout_seconds  # shared by both attempts
             text = prompt
             for attempt in (1, 2):
                 raw = await self._run_turn(command, text, schema, web_research, effort, timeout_seconds,
-                                           on_event)
+                                           deadline - clock(), on_event)
                 try:
                     value = parse_answer(raw, response_model)
                     break
                 except ValueError as e:
-                    if attempt == 2:
+                    if attempt == 2 or deadline - clock() < MIN_RETRY_SECONDS:
                         raise ProviderError(
-                            f"{self.binary}: no valid JSON for {response_model.__name__} after a retry: "
+                            f"{self.binary}: no valid JSON for {response_model.__name__}"
+                            f"{' after a retry' if attempt == 2 else ', and no time left to retry'}: "
                             f"{str(e)[:600]}"
                         ) from e
                     text = (f"{prompt}\n\nYour previous answer did not match the required JSON schema:\n"
@@ -380,7 +475,11 @@ class CliProvider:
         await status(AgentVisualState.DONE, "done")
         return value
 
-    async def _run_turn(self, command, prompt, schema, web_research, effort, timeout, on_event) -> Any:  # noqa: ASYNC109
+    def _failure(self, message: str) -> ProviderError:
+        fix = f" Fix: {self.login}" if _AUTH_PROBLEM.search(message) else ""
+        return ProviderError(f"{self.binary}: {message}{fix}")
+
+    async def _run_turn(self, command, prompt, schema, web_research, effort, total, remaining, on_event) -> Any:
         with tempfile.TemporaryDirectory(prefix="crucible-", ignore_cleanup_errors=True) as tmp:
             files, cwd = Path(tmp), Path(tmp) / "cwd"
             cwd.mkdir()  # empty, so the CLI finds no project files or instructions
@@ -396,7 +495,8 @@ class CliProvider:
                 except json.JSONDecodeError:
                     return  # banners and warnings
                 if isinstance(obj, dict):
-                    turn.feed(obj)
+                    with contextlib.suppress(Exception):  # a malformed event must never end a turn
+                        turn.feed(obj)
                     await drain()
 
             await drain()
@@ -404,25 +504,25 @@ class CliProvider:
             try:
                 proc = await run_streaming(
                     command + args, stdin=self.encode_stdin(prompt, web_research=web_research),
-                    env=child_env(), cwd=cwd, timeout=timeout, on_line=on_line,
+                    env=child_env(), cwd=cwd, timeout=remaining, on_line=on_line,
                 )
-            except TimeoutError as e:
-                raise ProviderError(f"{self.binary} timed out after {timeout}s") from e
-            except OSError as e:
-                raise ProviderError(f"{self.binary} could not start: {e}") from e
+            except StreamTimeout as e:
+                said = [turn.complaint(), e.stderr_tail.strip()[-600:]]
+                raise self._failure(". ".join([f"timed out after {total}s", *filter(None, said)])) from e
+            except SpawnError as e:
+                raise self._failure(f"could not start: {e}") from e
             turn.flush()
             await drain()
             try:
                 return turn.answer(proc, files)
             except ProviderError as e:
-                fix = f" Fix: {self.login}" if _AUTH_PROBLEM.search(str(e)) else ""
-                raise ProviderError(f"{self.binary}: {e}{fix}") from None
+                raise self._failure(str(e)) from None
 
     async def health_check(self) -> ProviderHealth:
         command = self.locate()
         health = ProviderHealth(agent=self.agent_id, ok=False, binary_found=command[-1] if command else None)
         if not command:
-            health.error, health.fix = f"`{self.binary}` was not found", self._fix_for_missing()
+            health.error, health.fix = self._unavailable()
             return health
 
         async def ignore(_event: ArenaEvent) -> None:

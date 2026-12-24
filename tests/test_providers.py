@@ -721,3 +721,324 @@ async def test_mock_run_takes_a_minute_or_so_at_normal_speed(cross):
 async def test_mock_health():
     health = await run_doctor(build_providers(mock=True, speed=0))
     assert [h.ok for h in health] == [True] * 3 and all(h.binary_found == "mock" for h in health)
+
+
+# ---- process tree edge cases ----
+
+import time  # noqa: E402
+
+
+def spawner(pid_file, *, inherit, then=""):
+    """Child code: leave a 60 s grandchild behind (holding our stdout if `inherit`), then run `then`."""
+    pipes = "" if inherit else ", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"
+    return (
+        "import subprocess, sys, time\n"
+        f"g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']{pipes})\n"
+        f"open({str(pid_file)!r}, 'w').write(str(g.pid))\n" + then
+    )
+
+
+def reap(pid):
+    if alive(pid):
+        os.kill(pid, 9)
+
+
+@pytest.mark.parametrize("inherit", [True, False])
+async def test_normal_exit_returns_at_once_and_kills_what_is_left(tmp_path, inherit):
+    got, pid_file = [], tmp_path / "pid"
+
+    async def keep(line):
+        got.append(line)
+
+    start = time.monotonic()
+    result = await run_py(spawner(pid_file, inherit=inherit, then="print('answer')"), tmp_path,
+                          on_line=keep, timeout=30)
+    assert (result.returncode, got) == (0, ["answer"])
+    assert time.monotonic() - start < 6
+    await wait_until(lambda: not alive(int(pid_file.read_text())), timeout=5)
+
+
+async def test_provider_keeps_the_answer_when_a_grandchild_holds_stdout(tmp_path):
+    fake = Fake(ClaudeProvider(), tmp_path, answering(ClaudeProvider, GOOD))
+    final = answering(ClaudeProvider, GOOD)["stdout"][0]
+    code = spawner(tmp_path / "pid", inherit=True, then=f"print({final!r})")
+    fake.provider.locate = lambda: [sys.executable, "-c", code]
+    assert (await fake.invoke(timeout_seconds=30)).repo_url == "u"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="POSIX puts the child in its group atomically")
+async def test_child_does_not_run_before_it_is_in_the_job(tmp_path, monkeypatch):
+    marker, seen, attach = tmp_path / "ran", [], base._attach
+
+    def slow_attach(proc):
+        time.sleep(0.5)  # a busy event loop between spawn and attach
+        seen.append(marker.exists())
+        return attach(proc)
+
+    monkeypatch.setattr(base, "_attach", slow_attach)
+    await run_py(f"open({str(marker)!r}, 'w')", tmp_path)
+    assert seen == [False] and marker.exists()
+
+
+async def test_cancel_during_process_creation_leaves_nothing(tmp_path, monkeypatch):
+    create, pids = asyncio.create_subprocess_exec, []
+
+    async def slow_create(*args, **kwargs):
+        proc = await create(*args, **kwargs)
+        pids.append(proc.pid)
+        await asyncio.sleep(0.3)
+        return proc
+
+    monkeypatch.setattr(base.asyncio, "create_subprocess_exec", slow_create)
+    task = asyncio.create_task(run_py("import time; time.sleep(60)", tmp_path))
+    await wait_until(lambda: pids)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    try:
+        await wait_until(lambda: not alive(pids[0]), timeout=5)
+    finally:
+        reap(pids[0])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises the Windows fallback when the job cannot be used")
+@pytest.mark.parametrize("main_exits", [True, False])
+async def test_an_escaped_pipe_holder_cannot_block_us(tmp_path, monkeypatch, main_exits):
+    monkeypatch.setattr(base, "_assign_to_job", lambda *_: False)
+    pid_file = tmp_path / "pid"
+    code = spawner(pid_file, inherit=True, then="" if main_exits else "time.sleep(60)")
+    task = asyncio.create_task(run_py(code, tmp_path, timeout=30))
+    try:
+        await wait_until(lambda: pid_file.exists() and pid_file.read_text())
+        if not main_exits:
+            task.cancel()
+        done, _ = await asyncio.wait([task], timeout=8)
+        assert done
+        assert main_exits == (not task.cancelled())
+    finally:
+        reap(int(pid_file.read_text()))
+
+
+# ---- error reporting ----
+
+
+def emitting(*objects, then=""):
+    body = "".join(f"print({json.dumps(o)!r}, flush=True)\n" for o in objects)
+    return [sys.executable, "-c", "import sys, time\n" + body + then]
+
+
+def running(cls, command, tmp_path):
+    fake = Fake(cls(), tmp_path, answering(cls, GOOD))
+    fake.provider.locate = lambda: command
+    return fake
+
+
+@pytest.mark.parametrize(
+    "cls,command,said,login",
+    [
+        (GeminiProvider, emitting(then="print('Not logged in', file=sys.stderr, flush=True)\ntime.sleep(60)"),
+         "Not logged in", "agy login"),
+        (GptProvider, emitting({"type": "error", "message": "usage limit reached"}, then="time.sleep(60)"),
+         "usage limit reached", None),
+    ],
+)
+async def test_timeout_keeps_what_the_cli_said(tmp_path, cls, command, said, login):
+    with pytest.raises(ProviderError, match="timed out after 3s") as e:
+        await running(cls, command, tmp_path).invoke(timeout_seconds=3)
+    assert said in str(e.value)
+    assert (f"Fix: {login}" in str(e.value)) if login else ("Fix:" not in str(e.value))
+
+
+async def test_claude_errors_list_is_reported(tmp_path):
+    final = {"type": "result", "subtype": "error_during_execution", "is_error": True,
+             "errors": ["API Error: 529 overloaded", "gave up"]}
+    with pytest.raises(ProviderError, match="529 overloaded; gave up"):
+        await running(ClaudeProvider, emitting(final), tmp_path).invoke()
+
+
+@pytest.mark.parametrize(
+    "cls,event",
+    [
+        (GptProvider, {"type": "turn.failed", "error": None}),
+        (GptProvider, {"type": "item.completed", "item": None}),
+        (GeminiProvider, {"event": "step_update", "step_update": {"step_type": "tool",
+                          "tool_name": "search_web", "tool_info": None}}),
+        (GeminiProvider, {"event": "result", "result": None}),
+        (ClaudeProvider, {"type": "assistant", "message": None}),
+        (ClaudeProvider, {"type": "stream_event", "event": {"type": "content_block_delta", "delta": None}}),
+        (ClaudeProvider, {"type": "assistant", "message": {"content": ["text"]}}),
+    ],
+)
+async def test_malformed_events_never_end_a_turn(tmp_path, cls, event):
+    turn_spec = answering(cls, GOOD)
+    turn_spec["stdout"].insert(0, json.dumps(event))
+    fake = Fake(cls(), tmp_path, turn_spec)
+    if event.get("type") == "turn.failed":
+        with pytest.raises(ProviderError, match="turn failed"):
+            await fake.invoke()
+    else:
+        assert (await fake.invoke()).repo_url == "u"
+
+
+async def test_doctor_always_returns_every_report():
+    class Broken:
+        async def health_check(self):
+            raise AttributeError("surprise")
+
+    reports = await run_doctor({agent: Broken() for agent in AgentId})
+    assert [(r.agent, r.ok) for r in reports] == [(a, False) for a in AgentId]
+    assert all("surprise" in r.error for r in reports)
+
+
+async def test_codex_error_event_is_the_reason(tmp_path):
+    turn_spec = {"stdout": [json.dumps({"type": "error", "message": "usage limit reached"})], "rc": 1}
+    with pytest.raises(ProviderError, match="usage limit reached"):
+        await Fake(GptProvider(), tmp_path, turn_spec).invoke()
+
+
+async def test_codex_answer_file_is_ignored_when_it_failed(tmp_path):
+    with pytest.raises(ProviderError, match="exit code 1"):
+        await Fake(GptProvider(), tmp_path, answering(GptProvider, GOOD, rc=1)).invoke()
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), TimeoutError("ui")])
+async def test_errors_from_on_event_are_not_blamed_on_the_cli(tmp_path, error):
+    fake = Fake(ClaudeProvider(), tmp_path, replay("claude_search_success.ndjson"))
+
+    async def on_event(event):
+        if event.event_type == "web_search":
+            raise error
+
+    fake.on_event = on_event
+    with pytest.raises(type(error)) as e:
+        await fake.invoke()
+    assert e.value is error
+
+
+async def test_no_retry_when_the_deadline_is_nearly_up(tmp_path):
+    fake = Fake(ClaudeProvider(), tmp_path, answering(ClaudeProvider, {"tool_name": "t"}))
+    with pytest.raises(ProviderError, match="repo_url"):
+        await fake.invoke(timeout_seconds=15)
+    assert len(fake.calls) == 1
+
+
+async def test_both_attempts_share_one_deadline(tmp_path, monkeypatch):
+    budgets, run = [], base.run_streaming
+
+    async def spy(*args, timeout, **kwargs):
+        budgets.append(timeout)
+        return await run(*args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(base, "run_streaming", spy)
+    bad, good = answering(ClaudeProvider, {"tool_name": "t"}), answering(ClaudeProvider, GOOD)
+    await Fake(ClaudeProvider(), tmp_path, bad, good).invoke(timeout_seconds=60)
+    assert budgets[1] < budgets[0] <= 60
+
+
+async def test_a_launcher_that_cannot_be_unwrapped_is_named(tmp_path, monkeypatch):
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("echo hi\n")
+    monkeypatch.setattr(base.shutil, "which", lambda _name: str(shim))
+    provider = ClaudeProvider()
+    health = await provider.health_check()
+    assert "claude.cmd" in health.error and "not found" not in health.error
+    with pytest.raises(ProviderError, match="claude.cmd"):
+        await running(ClaudeProvider, None, tmp_path).invoke()
+
+
+@pytest.mark.parametrize(
+    "text,auth",
+    [
+        ("Not logged in · Please run /login", True),
+        ("authentication_failed", True),
+        ("401 Unauthorized", True),
+        ("auth token expired", True),
+        ("invalid credentials", True),
+        ("unknown author of commit", False),
+        ("authored by someone; blogging", False),
+        ("error 4012", False),
+    ],
+)
+def test_auth_problems_are_whole_words(text, auth):
+    assert bool(base._AUTH_PROBLEM.search(text)) == auth
+
+
+# ---- the mock against the real prompt compiler ----
+
+from crucible.contracts import (  # noqa: E402
+    AttackRecord,
+    ConceptPitch,
+    IdeationBrief,
+    RankedBallot,
+    RoundKind,
+    UserDirective,
+)
+from crucible.prompts import TemplateCompiler  # noqa: E402
+from crucible.providers.mock_content import ATTACKS, CONCEPTS, PREFERENCES  # noqa: E402
+
+
+async def test_mock_reads_the_real_prompts():
+    compiler, mocks = TemplateCompiler(), build_providers(mock=True, speed=0)
+    brief = IdeationBrief(topic="tools for people who make things with code")
+    directives = [UserDirective(id=1, text="keep it offline\nand small",
+                                injected_at_round=RoundKind.DIVERGE, timestamp_ms=0)]
+    honoured = ['#1 "keep it offline and small": applied, and it shaped the choices above.']
+    replies = []
+
+    async def ask(agent, model, prompt):
+        replies.append(await turn(mocks, agent, model, prompt))
+        return replies[-1]
+
+    def pitch(draft, slot, **kw):
+        return ConceptPitch(slot_id=slot, **draft.model_dump(), **kw)
+
+    pitches, slots = [], iter(GREEK_SLOTS)
+    for agent in AgentId:
+        drafts = await ask(agent, DivergeResponse, compiler.diverge(brief, directives))
+        pitches += [pitch(d, next(slots), author=agent) for d in drafts.concepts]
+
+    attacks = []
+    for agent in AgentId:
+        targets = [p for p in pitches if p.author != agent]
+        red = await ask(agent, RedTeamResponse, compiler.red_team(brief, directives, targets))
+        names = {p.slot_id: p.codename for p in targets}
+        for a in red.attacks:
+            assert a.killing_argument == ATTACKS[agent, names[a.target_slot]][2]
+            attacks.append(AttackRecord(attack_id=f"A{len(attacks) + 1}", attacker=agent, **a.model_dump()))
+
+    survivors = []
+    for agent in AgentId:
+        own = [p for p in pitches if p.author == agent]
+        verdict = await ask(agent, MutateKillResponse, compiler.mutate_or_kill(brief, directives, own, attacks))
+        name = next(p.codename for p in own if p.slot_id == verdict.survivor_slot)
+        assert verdict.survivor.codename == name
+        assert {m.change for m in verdict.mutations} == set(CONCEPTS[name]["mutations"].values())
+        survivors.append(pitch(verdict.survivor, verdict.survivor_slot, author=agent))
+    doomed = compiler.mutate_or_kill(brief, directives, pitches[:2], attacks, must_kill="α")
+    assert (await ask(AgentId.CLAUDE, MutateKillResponse, doomed)).killed_slot == "α"
+
+    exam = await ask(AgentId.GPT, CrossExamResponse,
+                     compiler.cross_exam(brief, directives, pitches, attacks))
+    assert {r.attack_id: r.reasoning for r in exam.rulings} == {  # the compiler groups charges by concept
+        a.attack_id: ATTACKS[a.attacker, next(p.codename for p in pitches if p.slot_id == a.target_slot)][6]
+        for a in attacks
+    }
+
+    for n, s in enumerate(survivors, 1):
+        s.finalist_label = f"FINALIST-{n}"
+    by_label = {s.finalist_label: s.codename for s in survivors}
+    ballots = []
+    for agent in AgentId:
+        vote = await ask(agent, FinalsVoteResponse, compiler.blind_finals(brief, directives, survivors, attacks))
+        picks = [by_label[x] for x in (vote.first_place_slot, vote.second_place_slot, vote.third_place_slot)]
+        assert picks == sorted(by_label.values(), key=PREFERENCES[agent].index)
+        ballots.append(RankedBallot(voter=agent, axis_scores={}, **vote.model_dump(
+            include={"first_place_slot", "second_place_slot", "third_place_slot", "decisive_rationale",
+                     "must_fix_before_build"})))
+
+    champion = survivors[-1]
+    final = await ask(AgentId.CLAUDE, ChampionSynthesisResponse,
+                      compiler.synthesis(brief, directives, champion, attacks, ballots, survivors[:-1]))
+    assert final.codename == champion.codename
+    assert final.directives_honored == honoured
+    assert all(r.directive_compliance == honoured for r in replies[:-1])

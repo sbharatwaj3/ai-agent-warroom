@@ -30,9 +30,12 @@ class CodexTurn(Turn):
                 self.say(item.get("text", ""))
                 self.flush()
             case "turn.failed", _:
-                self.error = str(obj.get("error", {}).get("message") or "the turn failed")
+                self.error = str((obj.get("error") or {}).get("message") or self.last_error or "the turn failed")
             case "error", _:
                 self.last_error = obj.get("message")  # may be a retry notice; only fatal if the run is
+
+    def complaint(self) -> str | None:
+        return self.error or self.last_error
 
     def raw_answer(self, proc: ProcessResult, files: Path) -> Any:
         out = files / "answer.json"

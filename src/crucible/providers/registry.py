@@ -19,4 +19,9 @@ def build_providers(*, mock: bool = False, speed: float = 1.0) -> dict[AgentId, 
 
 
 async def run_doctor(providers: dict[AgentId, AgentProvider]) -> list[ProviderHealth]:
-    return await asyncio.gather(*(p.health_check() for p in providers.values()))
+    reports = await asyncio.gather(*(p.health_check() for p in providers.values()), return_exceptions=True)
+    return [
+        ProviderHealth(agent=agent, ok=False, error=f"health check crashed: {type(r).__name__}: {r}")
+        if isinstance(r, Exception) else r
+        for agent, r in zip(providers, reports, strict=True)
+    ]

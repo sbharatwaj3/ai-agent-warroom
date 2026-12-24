@@ -74,6 +74,6 @@ class GeminiProvider(CliProvider):
         ]
 
     def encode_stdin(self, prompt: str, *, web_research: bool) -> str:
-        if not web_research:  # no verified permission rule covers search_web, so ask as well
+        if not web_research:  # no agy permission rule can block search_web, so asking is all there is
             prompt += "\n\nDo not search the web or open any URL."
         return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"

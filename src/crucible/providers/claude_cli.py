@@ -27,7 +27,8 @@ class ClaudeTurn(Turn):
             case "result":
                 # A failed run still says subtype "success"; only is_error tells the truth.
                 if obj.get("is_error"):
-                    self.error = str(obj.get("result") or obj.get("subtype") or "the run failed")
+                    errors = "; ".join(map(str, obj.get("errors") or []))
+                    self.error = str(obj.get("result") or errors or obj.get("subtype") or "the run failed")
                 else:
                     structured = obj.get("structured_output")
                     self.answer_value = obj.get("result") if structured is None else structured

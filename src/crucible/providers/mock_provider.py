@@ -99,8 +99,12 @@ def _attacks_in(prompt: str) -> list[tuple[str, str, AgentId | None, str | None]
 
 
 def _directives(prompt: str) -> list[str]:
-    found = dict(re.findall(r"USER DIRECTIVE #(\d+)\s*:?\s*(.*)", prompt))
-    return [f'#{n} "{text.strip()[:120]}": applied, and it shaped the choices above.' for n, text in found.items()]
+    # The text is on the label's line or on the "> " quoted lines under it.
+    found = dict(re.findall(r"(?m)^USER DIRECTIVE #(\d+):?[ \t]*(.*(?:\n>.*)*)", prompt))
+    return [
+        f'#{n} "{" ".join(re.sub(r"(?m)^> ?", "", text).split())[:120]}": applied, and it shaped the choices above.'
+        for n, text in found.items()
+    ]
 
 
 def _draft(name: str, **changes: str) -> ConceptDraft:
