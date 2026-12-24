@@ -36,6 +36,8 @@ agy --input-format stream-json --output-format stream-json --json-schema <schema
 {"permissions":{"allow":["read_url(*)"],"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)","download_url(*)"]}}
 ```
 
+- **Web search cannot be hard-blocked.** `search_web(*)` and `web_search(*)` deny rules were accepted and ignored. With `--no-web`, page reads are denied and the prompt forbids searching, but nothing enforces it.
+- `agy login` signs in. Neither the default nor `--no-server` leaves a process behind after a turn.
 - Events: `init`; `step_update` with `step_type` `agent_response` (`text_delta`) or `tool` (`state` ACTIVE then DONE; `tool_name` `search_web` with `tool_info.parameters.query`, or `read_url_content` with a URL); then `result` with `status`, `structured_output`, `response`, `error`.
 - Denied tools appear as `tool` steps with an `error`. That is normal, not a failed turn.
 
