@@ -1,5 +1,6 @@
 """Engine tests: real SQLite in tmp_path, stub providers driven by asyncio events."""
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from crucible.contracts import (
 )
 from crucible.engine import answers, scoring
 from crucible.engine.exports import RunResult, slugify
+from crucible.engine.replay import ReplaySession
 from crucible.engine.store import Store, export_run
 
 CLAUDE, GEMINI, GPT = AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT
@@ -520,3 +522,137 @@ def test_exporting_an_unfinished_run_explains_why_not(store, tmp_path):
     store.finish_run(run_id, "aborted", 1)
     with pytest.raises(LookupError, match="aborted"):
         export_run(store, run_id, tmp_path / "out")
+
+
+# ---------------------------------------------------------------- replay
+
+
+class FakeSleep:
+    """Records how long the replay meant to wait, without waiting."""
+
+    def __init__(self, on_sleep=None):
+        self.total = 0.0
+        self.on_sleep = on_sleep
+
+    async def __call__(self, seconds):
+        self.total += seconds
+        if self.on_sleep:
+            self.on_sleep()
+        await asyncio.sleep(0)
+
+
+def recording(store):
+    """Offsets in seconds: start 0, diverge 1, chunk 2, red_team 60, attack 61, finals 63."""
+    run_id = store.create_run(IdeationBrief(topic="x", mode=ArenaMode.STUDIO), mock=False)
+    timeline = [
+        (0, "run_started", None),
+        (1000, "round_started", RoundKind.DIVERGE),
+        (2000, "agent_stream_chunk", RoundKind.DIVERGE),
+        (60_000, "round_started", RoundKind.RED_TEAM),
+        (61_000, "attack_beam", RoundKind.RED_TEAM),
+        (63_000, "round_started", RoundKind.BLIND_FINALS),
+    ]
+    events = [
+        ArenaEvent(seq=i, timestamp_ms=at, event_type=kind, round_kind=round_kind)
+        for i, (at, kind, round_kind) in enumerate(timeline, start=1)
+    ]
+    for e in events:
+        store.append_event(run_id, e)
+    return run_id, events
+
+
+def collector():
+    seen = []
+
+    async def on_event(event):
+        seen.append(event)
+
+    return seen, on_event
+
+
+@pytest.mark.parametrize(("speed", "expected"), [(1.0, 7.5), (5.0, 1.5), (99.0, 0.75)])
+async def test_replay_is_faithful_and_compresses_long_gaps(store, speed, expected):
+    run_id, events = recording(store)
+    sleep = FakeSleep()
+    session = ReplaySession(store, run_id, speed=speed, sleep=sleep)
+    assert session.mode == ArenaMode.STUDIO
+    assert session.replay is session
+    seen, on_event = collector()
+    await session.run(on_event)
+    assert seen == events
+    assert sleep.total == pytest.approx(expected)  # gaps 1, 1, 2.5 (not 58), 1, 2 seconds
+
+
+async def test_replay_mode_override_and_ignored_directives(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, mode=ArenaMode.TRIBUNAL, sleep=FakeSleep())
+    assert (session.mode, session.speed) == (ArenaMode.TRIBUNAL, 4.0)
+    await session.inject_directive("hello", hard_steer=True)
+    seen, on_event = collector()
+    await session.run(on_event)
+    assert seen == events
+
+
+async def test_replay_pauses_and_resumes(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, sleep=FakeSleep())
+    seen = []
+    paused = asyncio.Event()
+
+    async def on_event(event):
+        seen.append(event)
+        if event.seq == 2:
+            session.toggle_pause()
+            paused.set()
+
+    run = asyncio.create_task(session.run(on_event))
+    await paused.wait()
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert session.paused and len(seen) == 2
+    session.toggle_pause()
+    await run
+    assert seen == events
+
+
+async def test_speed_can_change_in_the_middle_of_a_gap(store):
+    run_id, _ = recording(store)
+    session = ReplaySession(store, run_id, speed=1.0, sleep=(sleep := FakeSleep()))
+    sleep.on_sleep = lambda: session.set_speed(10)
+    await session.run(collector()[1])
+    assert session.speed == 10
+    assert sleep.total < 1.0
+    session.set_speed(0)
+    assert session.speed == 1
+
+
+async def test_jump_delivers_everything_skipped_at_once_even_while_paused(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, sleep=(sleep := FakeSleep()))
+    session.toggle_pause()
+    seen, on_event = collector()
+    run = asyncio.create_task(session.run(on_event))
+    await asyncio.sleep(0)
+    session.jump_to_round(RoundKind.CROSS_EXAM)  # not in this recording: nothing happens
+    session.jump_to_round(RoundKind.RED_TEAM)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert seen == events[:4]
+    assert sleep.total == 0
+    session.toggle_pause()
+    await run
+    assert seen == events
+
+
+async def test_jump_backwards_rebuilds_from_the_first_event(store):
+    run_id, events = recording(store)
+    session = ReplaySession(store, run_id, sleep=FakeSleep())
+    seen = []
+
+    async def on_event(event):
+        seen.append(event)
+        if len(seen) == 5:
+            session.jump_to_round(RoundKind.DIVERGE)
+
+    await session.run(on_event)
+    assert seen == events[:5] + events
