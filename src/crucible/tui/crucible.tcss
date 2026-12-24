@@ -1,0 +1,122 @@
+/* Colours come from the theme of the active mode (see app.py); this file only places things. */
+
+Screen {
+    background: $background;
+    color: $foreground;
+    layers: base top;
+}
+
+#keys {
+    height: 1;
+    padding: 0 1;
+    dock: bottom;
+}
+
+.-wide #keys { padding: 0 3; }
+.tribunal #keys { text-align: center; }
+.studio.-wide #keys { padding: 0 0 0 30; }
+
+#whisper {
+    dock: bottom;
+    height: 1;
+    margin: 0 1 1 1;
+    padding: 0 1;
+    border: none;
+    background: $raised;
+    color: $foreground;
+
+    & > .input--placeholder, & > .input--suggestion { color: $dim; }
+}
+
+.-wide #whisper { margin: 0 3 1 3; }
+.tribunal.-wide #whisper { margin: 0 34 1 34; }
+.studio #whisper { margin: 0 1 1 20; }
+.studio.-wide #whisper { margin: 0 52 1 29; }
+#whisper:focus { background-tint: $primary 14%; }
+
+Toast {
+    background: $raised;
+    color: $foreground;
+    border-left: outer $primary;
+}
+
+/* Reading rooms: graveyard, transcript, blueprint */
+
+.page {
+    align: center top;
+    padding: 1 2 1 2;
+}
+
+.page > Static, .page > Markdown {
+    width: 100%;
+    max-width: 92;
+    height: auto;
+}
+
+VerticalScroll { scrollbar-size-vertical: 1; scrollbar-color: $dim; scrollbar-background: $background; }
+
+Markdown { padding: 0; background: $background; }
+MarkdownH1, MarkdownH2, MarkdownH3, MarkdownH4 { content-align: left middle; text-style: bold; background: $background; }
+MarkdownH1 { margin: 1 0 1 0; }
+MarkdownH2 { margin: 2 0 1 0; }
+MarkdownFence { background: $raised; margin: 1 0; }
+
+GraveyardScreen #keys, TranscriptScreen #keys, RevealScreen #keys { padding: 0 3; text-align: left; }
+GraveyardScreen.-wide #keys, TranscriptScreen.-wide #keys, RevealScreen.-wide #keys { padding: 0 33 !important; }
+
+/* Quit question */
+
+QuitScreen { align: center middle; background: $background 70%; }
+
+#quit {
+    width: 62;
+    height: auto;
+    padding: 1 3;
+    background: $raised;
+}
+
+/* Unmask */
+
+#unveil { height: 1fr; }
+#reading { display: none; height: 1fr; }
+RevealScreen.settled #unveil { height: 8; }
+RevealScreen.settled #reading { display: block; }
+
+/* Brief builder */
+
+BriefScreen #keys { padding: 0 4; text-align: left; }
+BriefScreen.-wide #keys { padding: 0 20 !important; }
+
+#front { height: 6; }
+
+#form { padding: 0 4; height: 1fr; scrollbar-size-vertical: 1; }
+.-wide #form { padding: 0 20; }
+
+.field { height: auto; margin-bottom: 1; }
+.field > Label { width: 18; color: $dim; }
+.field > Input, .field > TextArea {
+    width: 1fr;
+    border: none;
+    padding: 0 1;
+    background: $raised;
+    color: $foreground;
+}
+.field > Input > .input--placeholder { color: $dim; }
+#constraints { height: 2; }
+#kill { height: 3; }
+.-wide #constraints, .-wide #kill { height: 4; }
+.field > TextArea .text-area--placeholder { color: $dim; }
+.field > TextArea .text-area--cursor-line { background: transparent; }
+.field > *:focus { background-tint: $primary 14%; }
+.field.here > Label { color: $primary; text-style: bold; }
+
+#mode { height: 9; margin-bottom: 1; }
+.-wide #mode { height: 14; margin-bottom: 2; }
+.-narrow .choices { margin-bottom: 0; }
+
+Choice { width: 1fr; height: 1; }
+
+#go { height: auto; }
+#trouble { color: $error; width: 1fr; height: auto; padding-left: 2; }
+#start { width: auto; margin-left: 18; padding: 0 3; height: 1; background: $raised; color: $foreground; }
+#start:focus { background: $primary; color: $background; text-style: bold; }

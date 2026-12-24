@@ -385,3 +385,14 @@ class ScriptedSession:
 
     async def inject_directive(self, text, hard_steer):
         self.directives.append((text, hard_steer))
+
+
+async def show(app, events, at: float) -> None:
+    """Freeze a running app (built with `clock=FrozenClock()`) at `at` seconds into `events`."""
+    for event in events:
+        if event.timestamp_ms > at * 1000:
+            break
+        app.clock.t = event.timestamp_ms / 1000
+        await app.event_sink(event)
+    app.clock.t = at
+    app.tick()

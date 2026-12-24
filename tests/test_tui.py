@@ -3,9 +3,10 @@ import time
 from pathlib import Path
 
 import pytest
-from tui_script import CONCEPTS, script
+from tui_script import BUILD_PROMPT, CONCEPTS, FrozenClock, ScriptedSession, script
 
 from crucible.contracts import AgentId, AgentVisualState, ArenaEvent, ArenaMode, RoundKind, RuleCode
+from crucible.tui import WarRoomApp
 from crucible.tui import state as state_module
 from crucible.tui.arena_canvas import BOLD, STRIKE, Canvas, contrast, mix
 from crucible.tui.lettering import BIG, SMALL, banner_width, draw_banner
@@ -149,6 +150,21 @@ def test_events_about_unknown_slots_are_ignored():
         if e.event_type in ("attack_beam", "concept_killed", "concept_mutated", "tribunal_ruling", "champion_crowned"):
             s.apply(e)
     assert not s.concepts and not s.hits
+
+
+def test_a_ballot_keeps_only_slots_that_exist():
+    s = play(script(), is_type("finalists_masked"))
+    for ranking in ([], ["x"], ["γ", "x"]):
+        s.apply(ArenaEvent(timestamp_ms=60_000, event_type="vote_cast", agent=AgentId.GPT,
+                           payload={"ranking": ranking, "scores": {}, "rationale": ""}))
+    assert [b.ranking for b in s.votes.values()] == [["γ"]]
+
+
+def test_a_restarted_round_says_so():
+    s = ArenaState()
+    s.apply(ArenaEvent(timestamp_ms=0, event_type="round_started", round_kind=RoundKind.RED_TEAM,
+                       payload={"index": 2, "title": "Red team", "restart": True}))
+    assert s.round_title == "Red team, restarted"
 
 
 def test_hostile_text_is_flattened_to_one_clean_line():
@@ -421,10 +437,10 @@ def test_words_are_legible_on_their_ground(mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_frame_is_cheap(mode):
-    s = play(script(mode), is_type("attack_beam", 3))
-    c = Canvas(160, 42)
-    start, n = s.hits[-1].at, 40
+@pytest.mark.parametrize("stop", [("web_search", 9), ("attack_beam", 3)])
+def test_a_frame_is_cheap(mode, stop):
+    s = play(script(mode), is_type(*stop))
+    c, start, n = Canvas(160, 42), s.last_at, 40
     STAGES[mode].draw(c, View(s, start))
     c.flush()
     began = time.perf_counter()
@@ -442,3 +458,375 @@ def test_an_idle_studio_repaints_nothing():
     assert not studio.moving(View(s, now))
     studio.draw(c, View(s, now + 5))
     assert c.flush() == []
+
+
+# --- the app -------------------------------------------------------------------------------------
+
+
+def until(events, name, nth=1):
+    check = is_type(name, nth)
+    return events[: next(i for i, e in enumerate(events) if check(e)) + 1]
+
+
+def arena(events=None, mode=ArenaMode.WARROOM, hold=True, **kw):
+    """An app over a scripted live session that stays open after its last event."""
+    session = ScriptedSession(script(mode) if events is None else events, mode, hold=hold)
+    return WarRoomApp(session, **kw), session
+
+
+async def settle(pilot, condition, tries=200):
+    for _ in range(tries):
+        if condition():
+            return
+        await pilot.pause(0.01)
+    raise AssertionError("condition never came true")
+
+
+def seen(app) -> str:
+    """The text of the whole screen, as of the last frame."""
+    width, height = app.size
+    strips = app.screen._compositor.render_strips()
+    return "\n".join("".join(seg.text for seg in strip) for strip in strips[:height])
+
+
+def keys(app) -> str:
+    return app.screen.query_one("#keys").content.plain
+
+
+class FakeReplay:
+    def __init__(self):
+        self.paused, self.speed, self.jumps = False, 4.0, []
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+
+    def set_speed(self, speed):
+        self.speed = max(1.0, min(10.0, speed))
+
+    def jump_to_round(self, kind):
+        self.jumps.append(kind)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("size", [(100, 30), (160, 44)])
+async def test_the_app_shows_the_session_in_its_mode(mode, size):
+    clock = FrozenClock(5.0)
+    app, _ = arena(until(script(mode), "attack_beam", 4), mode, clock=clock)
+    async with app.run_test(size=size) as pilot:
+        await settle(pilot, lambda: len(app.state.hits) == 4)
+        clock.t += 60  # every queued scene has played
+        app.tick()
+        await pilot.pause()
+        assert app.mode is mode
+        assert "Something a small" in seen(app) and "Cold Open" in seen(app)
+        assert all(cells(line) == size[0] for line in seen(app).split("\n"))
+
+
+async def test_whisper_sends_soft_and_hard_and_ignores_blanks():
+    app, session = arena(until(script(), "round_started"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("slash")
+        assert app.focused.id == "whisper"
+        for text in ("no servers", "!drop the web app", "   ", "!", "!  "):
+            app.focused.value = text
+            await pilot.press("enter")
+            await pilot.pause()
+        await settle(pilot, lambda: len(session.directives) == 2)
+        assert session.directives == [("no servers", False), ("drop the web app", True)]
+        await pilot.press("escape")
+        assert app.focused is None
+
+
+async def test_hotkeys_stay_silent_while_typing():
+    app, session = arena(until(script(), "concept_killed"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.state.graveyard())
+        await pilot.press("slash", *"mgtq")
+        assert app.focused.value == "mgtq" and app.mode is ArenaMode.WARROOM
+        assert len(app.screen_stack) == 1 or app.screen.query("#whisper")
+        assert "Esc" in keys(app) and "mode" not in keys(app)
+
+
+async def test_m_cycles_the_staging_and_keeps_the_state():
+    clock = FrozenClock(5.0)
+    app, _ = arena(until(script(), "attack_beam", 6), clock=clock)
+    async with app.run_test(size=(160, 44)) as pilot:
+        await settle(pilot, lambda: len(app.state.hits) == 6)
+        clock.t += 60
+        state, grounds = app.state, []
+        for expected in (ArenaMode.TRIBUNAL, ArenaMode.COLOSSEUM, ArenaMode.STUDIO, ArenaMode.WARROOM):
+            await pilot.press("m")
+            await pilot.pause()
+            assert app.mode is expected and app.state is state
+            assert "Cold Open" in seen(app)
+            grounds.append(app.screen.styles.background.hex)
+        assert len(set(grounds)) == 4
+
+
+async def test_graveyard_and_transcript_open_and_close():
+    app, _ = arena(until(script(), "concept_mutated"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: len(app.state.graveyard()) == 3)
+        await pilot.press("g")
+        await pilot.pause()
+        await settle(pilot, lambda: "Standup Skipper" in seen(app))
+        assert "cron job" in seen(app) and "git-standup has printed" in seen(app)
+        assert "Gemini wrote" not in seen(app)  # authors are still secret
+        await pilot.press("escape", "t")
+        await pilot.pause()
+        assert "Nobody keeps a tool that bills their colleagues" in seen(app)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen.query("#whisper")
+
+
+async def test_the_key_line_lists_only_what_works_now():
+    app, _ = arena(until(script(), "round_started"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert "whisper" in keys(app) and "quit" in keys(app)
+        for absent in ("graveyard", "pause", "speed", "blueprint"):
+            assert absent not in keys(app)
+        await pilot.press("p", "plus", "g", "b")  # none of these may do anything yet
+        assert app.screen.query("#whisper")
+
+
+async def test_replay_keys_drive_the_replay_port():
+    events = until(script(), "attack_beam", 2)
+    app, session = arena(events)
+    session.replay = FakeReplay()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.state.hits)
+        await pilot.press("p", "plus", "plus", "minus", "n")
+        assert session.replay.paused and session.replay.speed == 5.0
+        assert session.replay.jumps == [RoundKind.MUTATE_OR_KILL]
+        await pilot.pause()
+        assert "pause" in keys(app) or "resume" in keys(app)
+        assert "whisper" not in keys(app) and not app.screen.query_one("#whisper").display
+        assert "paused" in seen(app)
+
+
+async def test_q_asks_once_in_a_live_run_then_kills_the_run():
+    app, session = arena(until(script(), "round_started"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("q")
+        await pilot.pause()
+        assert app.is_running and "Stop the run" in seen(app)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen.query("#whisper") and not session.cleaned_up
+        await pilot.press("q")
+        await pilot.pause()
+        await pilot.press("q")
+        await settle(pilot, lambda: not app.is_running)
+        assert session.cleaned_up
+
+
+async def test_closing_the_app_any_other_way_also_waits_for_the_run():
+    app, session = arena(until(script(), "round_started"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.exit()
+    assert session.cleaned_up
+
+
+async def test_q_leaves_at_once_when_the_run_is_over():
+    app, _ = arena(hold=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.state.finished)
+        await pilot.press("escape", "q")
+        await settle(pilot, lambda: not app.is_running)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_unmask_opens_the_reveal_and_every_key_on_it_works(mode):
+    app, _ = arena(mode=mode)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.screen.query("#unveil") and "any key" in keys(app))
+        await pilot.press("space")  # any key skips the show
+        await settle(pilot, lambda: "How it works" in seen(app) or "pile that has to reach zero" in seen(app))
+        text = seen(app)
+        assert "Gemini" in text and "GPT" in text
+        await pilot.press("b")
+        await settle(pilot, lambda: "Must have" in seen(app))
+        await pilot.press("c")
+        assert app.clipboard == BUILD_PROMPT
+        await pilot.press("g")
+        await settle(pilot, lambda: "Gemini wrote" in seen(app))  # now it may be told
+        await pilot.press("escape", "escape")
+        await pilot.pause()
+        assert app.screen.query("#whisper") and "blueprint" in keys(app)
+        await pilot.press("b")  # no second show: straight to the page
+        await settle(pilot, lambda: "pile that has to reach zero" in seen(app) and "copy" in keys(app))
+
+
+async def test_r_replays_the_reel_from_the_start_with_replay_keys():
+    app, _ = arena(hold=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.screen.query("#unveil") and "any key" in keys(app))
+        first = app.state
+        await pilot.press("space", "r")
+        await settle(pilot, lambda: app.state is not first and app.state.topic)
+        await pilot.pause()
+        assert app.screen.query("#whisper") and not app.state.finished
+        await settle(pilot, lambda: "speed" in keys(app))
+
+
+async def test_the_reveal_plays_in_order():
+    clock = FrozenClock(1000.0)
+    app, _ = arena(clock=clock)
+    async with app.run_test(size=(160, 44)) as pilot:
+        await settle(pilot, lambda: app.state.finished)
+        early = seen(app)
+        assert "Gemini wrote it" not in early
+        clock.t += 3.6
+        app.tick()
+        await pilot.pause()
+        assert "Gemini wrote it" in seen(app) and "GPT saved it" not in seen(app)
+        clock.t += 1.6
+        app.tick()
+        await pilot.pause()
+        assert "GPT saved it" in seen(app)
+        clock.t += 10
+        app.tick()
+        await settle(pilot, lambda: "Why it won" in seen(app))
+
+
+async def test_a_fatal_error_is_told_plainly():
+    events = [*until(script(), "round_started"),
+              ArenaEvent(timestamp_ms=900, event_type="run_error", payload={"fatal": True},
+                         summary="Two of three agents failed. Run crucible doctor.")]
+    app, _ = arena(events)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: "Run crucible doctor." in seen(app))
+        assert "Traceback" not in seen(app)
+
+
+async def test_a_crashing_session_is_told_plainly_too():
+    class Broken(ScriptedSession):
+        async def run(self, on_event):
+            await super().run(on_event)
+            raise RuntimeError("no [route] to host")
+
+    app = WarRoomApp(Broken(until(script(), "round_started")))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: "no [route] to host" in seen(app))
+        assert "Traceback" not in seen(app)
+
+
+async def test_an_event_the_ui_cannot_read_never_breaks_the_run():
+    odd = ArenaEvent(timestamp_ms=1, event_type="attack_beam", target_slot="α", payload={})
+    events = script()
+    at = events.index(until(events, "attack_beam")[-1])
+    app, _ = arena([*events[:at], odd, *events[at : at + 3]])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: app.state.hits)
+        assert app.state.fatal is None
+
+
+async def test_a_stage_that_fails_to_draw_does_not_end_the_run(monkeypatch):
+    def broken(canvas, view):
+        raise ValueError("bug")
+
+    monkeypatch.setattr(STAGES[ArenaMode.WARROOM], "draw", broken)
+    app, session = arena(until(script(), "round_started"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await settle(pilot, lambda: "could not be drawn" in seen(app))
+        assert app.is_running and not session.cleaned_up
+
+
+async def test_a_run_on_two_agents_draws_in_every_mode():
+    events = [e.model_copy(update={"payload": {**e.payload, "agents": ["claude", "gpt"]}})
+              if e.event_type == "run_started" else e for e in script()
+              if e.agent is not AgentId.GEMINI and e.target_slot not in ("β", "γ")]  # fmt: skip
+    for mode in MODES:
+        for at in moments(ArenaMode.WARROOM).values():
+            assert "GPT" in words(frame(mode, (100, 28), max(at, 5.0), events))
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_resizing_mid_run_works(mode):
+    app, _ = arena(until(script(mode), "attack_beam", 5), mode)
+    async with app.run_test(size=(160, 44)) as pilot:
+        await settle(pilot, lambda: len(app.state.hits) == 5)
+        for size in ((100, 30), (61, 14), (200, 50), (100, 30)):
+            await pilot.resize_terminal(*size)
+            await pilot.pause()
+            assert all(cells(line) == size[0] for line in seen(app).split("\n"))
+
+
+async def test_the_animation_timer_rests_when_nothing_moves():
+    clock = FrozenClock(50.0)
+    app, _ = arena(until(script(ArenaMode.STUDIO), "round_started"), ArenaMode.STUDIO, clock=clock)
+    async with app.run_test(size=(160, 44)) as pilot:
+        await settle(pilot, lambda: app.state.round_index)
+        clock.t += 60
+        app.tick()
+        assert not app.screen.animating
+        app.tick()
+        assert app.screen.stage.repainted == 0
+
+
+async def test_animations_off_gives_a_still_and_complete_picture():
+    app, _ = arena(until(script(), "attack_beam", 3))
+    app.animation_level = "none"
+    async with app.run_test(size=(160, 44)) as pilot:
+        await settle(pilot, lambda: len(app.state.hits) == 3)
+        app.tick()
+        await pilot.pause()
+        assert "gimmick trap" in seen(app)  # the third hit has already landed
+        assert not app.screen.animating
+        app.tick()
+        assert app.screen.stage.repainted == 0
+
+
+# --- the brief builder ---------------------------------------------------------------------------
+
+
+async def test_the_builder_makes_a_brief_with_the_keyboard_alone():
+    briefs = []
+
+    def launch(brief):
+        briefs.append(brief)
+        return ScriptedSession(until(script(brief.mode), "round_started"), brief.mode, hold=True)
+
+    app = WarRoomApp(launch=launch)
+    async with app.run_test(size=(100, 30)) as pilot:
+        assert app.focused.id == "topic"
+        await pilot.press(*"offline maps")
+        await pilot.press("tab", *"hiking", "tab", *"no server", "tab", "tab")
+        assert app.focused.id == "mode"
+        await pilot.press("right")
+        assert app.mode is ArenaMode.TRIBUNAL
+        await pilot.press("tab", "space", "tab", "right", "tab", "enter")
+        await settle(pilot, lambda: briefs and app.screen.query("#whisper"))
+        brief = briefs[0]
+        assert (brief.topic, brief.domain, brief.constraints) == ("offline maps", "hiking", ["no server"])
+        assert brief.mode is ArenaMode.TRIBUNAL and brief.web_research is False and brief.effort == "max"
+        assert len(brief.kill_list) == 3
+        assert app.mode is ArenaMode.TRIBUNAL
+
+
+async def test_the_builder_wants_a_topic_and_survives_a_failed_launch():
+    def launch(brief):
+        raise RuntimeError("no agents [found]")
+
+    app = WarRoomApp(launch=launch, mode=ArenaMode.STUDIO)
+    async with app.run_test(size=(100, 30)) as pilot:
+        assert app.mode is ArenaMode.STUDIO
+        await pilot.press("ctrl+s")
+        await settle(pilot, lambda: "Say what they should fight about" in seen(app))
+        assert app.focused.id == "topic"
+        await pilot.press(*"x", "ctrl+s")
+        await settle(pilot, lambda: "no agents [found]" in seen(app))
+
+
+@pytest.mark.parametrize("size", [(100, 30), (160, 44)])
+async def test_the_builder_shows_every_choice(size):
+    app = WarRoomApp(launch=lambda brief: None)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause()
+        text = seen(app)
+        for label in ("War room", "Tribunal", "Colosseum", "Studio", "Web research", "Effort", "Start"):
+            assert label in text, label
