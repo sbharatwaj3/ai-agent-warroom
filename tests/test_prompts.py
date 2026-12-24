@@ -261,3 +261,11 @@ def test_red_team_must_use_severity_to_tell_concepts_apart():
     prompt = TemplateCompiler().red_team(IdeationBrief(topic="t"), [], [])
     assert "if you mark everything MAJOR you have told their authors nothing" in prompt
     assert "Most honest attacks" not in prompt
+
+
+def test_a_rebuild_is_told_to_protect_what_made_the_idea_bold():
+    # In the first live run every survivor answered its attacks by shrinking into something that already existed.
+    prompt = TemplateCompiler().mutate_or_kill(IdeationBrief(topic="t"), [], [], [])
+    assert "you have retreated" in prompt
+    steps = re.findall(r"^(\d)\. ", prompt[prompt.index("## How to work") :], re.M)
+    assert steps == list("1234567")

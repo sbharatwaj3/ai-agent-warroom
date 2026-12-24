@@ -133,9 +133,11 @@ MUTATE_TASK = """\
 
 1. Weigh the attacks before you choose. {verify} Some attacks are right, some are wrong, and some are right about a detail and wrong about what follows.
 2. Kill one. {choose} In `killed_reason`, write the honest reason in two to four sentences: what you believed, and what turned out to be true. No consolation and no "with more time".
-3. Rebuild the survivor. Where an attack is right, change the mechanism until the attack has nothing left to describe. Better wording for the same design is not an answer. Where an attack is wrong, leave the design alone and say why it is wrong.
-4. Make it smaller or sharper. The usual mistake is to answer each attack with another component until the idea disappears. Count the parts before and after: the survivor may not have more than it started with, so if a fix adds one, take another away. The `one_liner` should still name one job. If something already covers half of the concept, drop that half and go deeper where the other thing cannot follow. Do not carry over pieces of the concept you killed.
-5. Rewrite the survivor in full, every field, as if it had always been this way. A judge who never saw the earlier version or the attacks must understand it completely, so nothing like "now", "instead of before" or "to address the criticism".
+3. Say to yourself, in one sentence, what would make a stranger stop and lean in about the survivor. That is what you are protecting. There are two ways to lose here: ignoring a true attack, and retreating from it into something safe. Cutting a bold idea down to the part nobody objected to usually leaves a tool that already exists, for fewer people, and judges mark that down hard. When an attack breaks the bold part, look for another mechanism that delivers the same surprise before you give the surprise up.
+4. Rebuild the survivor. Where an attack is right, change the mechanism until the attack has nothing left to describe. Better wording for the same design is not an answer. Where an attack is wrong, leave the design alone and say why it is wrong.
+5. Keep it one thing. Answering each attack with another component buries an idea as surely as cutting does. Count the parts before and after: the survivor may not have more than it started with, so if a fix adds one, take another away. The `one_liner` should still name one job. If something already covers half of the concept, drop that half and go further where the other thing cannot follow. Do not carry over pieces of the concept you killed.
+6. Read the new `one_liner` beside the old one. If the old one is the one you would tell a friend about, you have retreated: go back to step 4. The people in the brief, not a narrow slice of them, should still be able to use it on the day they need it.
+7. Rewrite the survivor in full, every field, as if it had always been this way. A judge who never saw the earlier version or the attacks must understand it completely, so nothing like "now", "instead of before" or "to address the criticism".
 
 ## What to put in each field
 
@@ -194,7 +196,7 @@ One of these may be yours. If you recognise it, judge it as if a stranger had wr
 
 The axes and their weights in this arena:
 
-- `originality` ({originality}): would someone who knows the field be surprised, and does a mechanism earn the surprise?
+- `originality` ({originality}): would someone who knows the field be surprised, and does a mechanism earn the surprise? A sound, safe version of something that exists is a 4, however well it is argued.
 - `utility` ({utility}): would the people in the brief still be getting value after 30 days, and would they notice if it were gone?
 - `spine` ({spine}): is the real hard part named, and would the solution survive questions from someone who has built something similar?
 - `focus` ({focus}): is it one thing? Could anything be removed without loss?
@@ -212,7 +214,7 @@ Use the whole range from 1 to 10. If all your scores sit between 6 and 8, you ha
 
 - {places}
 - `scores`: one entry per finalist, with `slot` set to its label exactly as written.
-- `decisive_rationale`: the difference that separated first place from second, then why last place is last. Do not summarise the concepts.
+- `decisive_rationale`: three to five plain sentences that people will read aloud: the difference that separated first place from second, then why last place is last. Use codenames, not labels or attack numbers, and leave out the arithmetic and any remarks about your tools. Do not summarise the concepts.
 - `must_fix_before_build`: the largest flaw left in your first choice, and what would have to change. Every concept has one."""
 
 SYNTHESIS_TITLE = """\
@@ -228,7 +230,7 @@ SYNTHESIS_TASK = """\
 1. Settle the open questions. {research} Where the debate left a choice, make it and give the reason.
 2. Fix what the judges said must be fixed before building. If a point concerned another concept, use it only where it also applies here.
 3. Read the runners-up once for a single idea that would replace something weaker in the champion. Usually there is none. Do not merge concepts.
-4. Keep the champion the size it won at. A blueprint makes an idea more precise, not larger.
+4. Keep the champion the size it won at. A blueprint makes an idea more precise, not larger, and not duller: the surprise that won the vote belongs in the first milestone, not in a later version.
 
 ## `architecture_markdown`
 
