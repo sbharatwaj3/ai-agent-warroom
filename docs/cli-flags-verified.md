@@ -1,0 +1,64 @@
+# CLI behaviour, verified by live calls
+
+Checked 2026-12-24 on Windows 11 with `claude` 2.1.358, `agy` 1.6.4 and `codex-cli` 0.170.0. All prompts
+go over stdin as UTF-8; a 72 KB prompt round-tripped on `claude` and `agy`. Where this differs from the
+spec, this file wins.
+
+## Claude
+
+```
+claude -p --output-format stream-json --verbose --include-partial-messages
+  --tools "WebSearch,WebFetch" --allowedTools "WebSearch,WebFetch" --permission-mode dontAsk
+  --safe-mode --strict-mcp-config --no-session-persistence
+  --model <alias> --effort <low|medium|high|xhigh|max> --json-schema <inline JSON>
+```
+
+- Prompt: raw text on stdin.
+- `--tools` limits which built-ins exist at all, so no deny list is needed. Without web research pass `--tools ""` and omit `--allowedTools`.
+- `--safe-mode` keeps the subscription login but drops the user's plugins, hooks, skills and CLAUDE.md, which would otherwise leak into every debate turn. Never use `--bare`.
+- `--json-schema` takes inline JSON, not a path. The largest envelope is about 2 KB, well under the command-line limit.
+- Remove `ANTHROPIC_API_KEY` and `CLAUDECODE` from the child environment.
+- Final line of interest is `type: "result"`; more lines can follow it. Use `structured_output`. **A failed run still says `subtype: "success"`; only `is_error: true` tells the truth** (fixture `claude_not_logged_in.ndjson`, exit code 1).
+- Live signals: `stream_event` with `content_block_start` (`text`, `thinking`, `tool_use`), `content_block_delta` (`text_delta`, `thinking_delta`, `input_json_delta`); complete tool inputs arrive on `assistant` messages (`WebSearch.query`, `WebFetch.url`). `StructuredOutput` is the answer being written, not a web tool.
+- `claude` resolves to an npm `.cmd` shim on Windows. `create_subprocess_exec` cannot start a `.cmd` by bare name and cmd.exe mangles quotes in the inline schema: resolve the real executable behind the shim.
+
+## Gemini through Antigravity
+
+```
+agy --input-format stream-json --output-format stream-json --json-schema <schema file>
+  --sandbox --disable-slash-commands --settings <settings file> [--model <id>] --effort <low|medium|high|xhigh|max>
+```
+
+- Prompt: one JSON line on stdin, then close it: `{"event":"user","message":{"content":"..."}}`. `agy -p` ignores stdin, so it cannot carry long prompts.
+- **`--sandbox` does not stop file writes** (it created a file when asked). The settings file is what makes a turn read-only; `--settings` applies to that session only and is never saved:
+
+```json
+{"permissions":{"allow":["read_url(*)"],"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)","download_url(*)"]}}
+```
+
+- Events: `init`; `step_update` with `step_type` `agent_response` (`text_delta`) or `tool` (`state` ACTIVE then DONE; `tool_name` `search_web` with `tool_info.parameters.query`, or `read_url_content` with a URL); then `result` with `status`, `structured_output`, `response`, `error`.
+- Denied tools appear as `tool` steps with an `error`. That is normal, not a failed turn.
+
+## GPT through Codex
+
+```
+codex exec - --json --skip-git-repo-check --sandbox read-only --ephemeral --ignore-user-config
+  --disable apps --disable plugins --disable shell_tool
+  -c web_search="live" -c model_reasoning_effort="high" [-m <model>]
+  --output-schema <schema file> -o <fresh temp file>
+```
+
+- Prompt: raw text on stdin (the `-` argument).
+- `--search` does not exist on `codex exec`; `-c web_search="live"` works (`"disabled"` turns it off).
+- **Without `--disable apps`, Codex used the account's connected GitHub app.** Research must not touch connected accounts.
+- The schema must be strict: every property required, `additionalProperties: false`. `contracts.strict_json_schema` guarantees it.
+- Events: `thread.started`, `turn.started`, `item.started` / `item.completed` with item types `web_search`, `agent_message`, `reasoning`; `turn.completed` or `turn.failed`; `error`. A `web_search` item's query is EMPTY on `item.started`; read it from `item.completed` (`query`, or `action.url` for `open_page`). Interim `agent_message` items are progress notes, not the answer.
+- Read the answer from the `-o` file after exit code 0.
+
+## Effort mapping
+
+| brief.effort | claude | agy | codex |
+| --- | --- | --- | --- |
+| standard | medium | medium | medium |
+| high | high | high | high |
+| max | max | max | xhigh |

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+.worktrees/
+.superpowers/
+crucible_runs/
+captures/
+*.db
+*.db-*

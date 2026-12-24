@@ -1,0 +1,21 @@
+# CRUCIBLE — Agent Operating Rules
+
+## Architecture Invariants
+- `src/crucible/contracts/` is FROZEN after Wave 0. Wave 1 parallel agents MUST NOT edit `src/crucible/contracts/`, `pyproject.toml`, or sibling directories.
+- Blindness invariant: Prompts for Rounds 2, 3, and 4 MUST NEVER contain model names (`claude`, `gemini`, `gpt`, `agy`, `codex`) associated with any concept slot. Identities unmask ONLY after Round 4 tally completes.
+- Subprocess safety: NEVER pass `--bare` to `claude`; always scrub `ANTHROPIC_API_KEY` and `CLAUDECODE` from child envs; always inspect `is_error == true` on Claude's result JSON; always pipe large prompts via stdin/file to prevent Windows command-length errors.
+- Visual craft: All 4 modes (`warroom`, `tribunal`, `colosseum`, `studio`) must have genuinely distinct visual staging, typography, and layout hierarchy—verified via Wave 3 SVG screenshot inspection.
+
+## Verification Commands
+- Unit & E2E tests: `uv run pytest -v`
+- Lint: `uv run ruff check .`
+- CLI healthcheck: `uv run crucible doctor`
+- Mock animated demo (all modes): `uv run crucible run "test topic" --mock --mode warroom`
+- Visual capture pass (Wave 3): `uv run python scripts/capture_views.py`
+
+## Amendments (these win over the spec where they differ)
+- Prompts and mock agree on slots through `contracts/markers.py`; never hand-write those heading lines.
+- `agy --sandbox` does NOT block file writes. Always pass the deny rules in `docs/cli-flags-verified.md`.
+- Codex runs with `--disable apps --disable plugins --disable shell_tool` so research never touches the user's connected accounts.
+- Concept authorship never appears in an event before `champion_unmasked` (see the table in `contracts/events.py`).
+- Mock runs are flagged `mock` everywhere and never count toward the leaderboard.
