@@ -124,3 +124,12 @@ def test_mode_rules_are_distinct_and_weights_sum_to_one():
         assert set(rules.weights) == set(AXES)
         assert abs(sum(rules.weights.values()) - 1) < 1e-9
     assert len({tuple(r.weights.items()) for r in MODE_RULES.values()}) == 4
+
+
+def test_every_verdict_tag_has_plain_words_short_enough_for_a_card():
+    from typing import get_args
+
+    from crucible.contracts import TAG_WORDS, VerdictTag
+
+    assert set(TAG_WORDS) == set(get_args(VerdictTag))
+    assert max(map(len, TAG_WORDS.values())) <= 12

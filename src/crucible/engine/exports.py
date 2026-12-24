@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from crucible.contracts import (
+    TAG_WORDS,
     AgentId,
     ArenaEvent,
     AttackRecord,
@@ -218,7 +219,7 @@ def _name(agent: AgentId | None) -> str:
 
 
 def _verdict(attack: AttackRecord) -> str:
-    verdict = f"{attack.severity.lower()}, {attack.verdict_tag.replace('_', ' ').lower()}"
+    verdict = f"{attack.severity.lower()}, {TAG_WORDS[attack.verdict_tag]}"
     return f"{verdict}, {attack.tribunal_ruling.lower()}" if attack.tribunal_ruling else verdict
 
 

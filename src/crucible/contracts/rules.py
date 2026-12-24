@@ -4,15 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .models import ArenaMode, RoundKind, Severity
+from .models import ArenaMode, RoundKind, Severity, VerdictTag
 
 ROUND_TITLES: dict[RoundKind, str] = {
-    RoundKind.DIVERGE: "Blind divergence",
+    RoundKind.DIVERGE: "Blind pitches",
     RoundKind.RED_TEAM: "Red team",
     RoundKind.MUTATE_OR_KILL: "Kill one, mutate one",
     RoundKind.CROSS_EXAM: "Cross-examination",
     RoundKind.BLIND_FINALS: "Blind finals",
     RoundKind.SYNTHESIS: "Champion blueprint",
+}
+# What people read. The codes stay in prompts, events and transcripts.
+TAG_WORDS: dict[VerdictTag, str] = {
+    "CLONE_FOUND": "clone found",
+    "GIMMICK_TRAP": "gimmick",
+    "SHALLOW_SPINE": "too shallow",
+    "SCOPE_BLOAT": "bloated",
+    "FEASIBILITY_BREAK": "won't work",
 }
 ROUND_INDEX: dict[RoundKind, int] = {
     RoundKind.DIVERGE: 1,

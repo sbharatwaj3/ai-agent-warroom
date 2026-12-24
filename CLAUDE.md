@@ -19,3 +19,5 @@
 - Codex runs with `--disable apps --disable plugins --disable shell_tool` so research never touches the user's connected accounts.
 - Concept authorship never appears in an event before `champion_unmasked` (see the table in `contracts/events.py`).
 - Mock runs are flagged `mock` everywhere and never count toward the leaderboard.
+- "Blind" is a promise between the MODELS: no prompt says who wrote a concept. Viewers see live searches and attackers, so a careful viewer can guess; the UI must not claim otherwise or add hints of its own.
+- People read `contracts.TAG_WORDS`, never raw verdict codes, and never attack ids like `A5`.

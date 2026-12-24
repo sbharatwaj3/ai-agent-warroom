@@ -25,7 +25,8 @@ vote_cast         {ranking: [slot, ...] best first, scores: {slot: {axis: int}},
                                                                            agent=voter
 champion_crowned  {codename, tally: {slot: points}, decided_by}            target_slot
 champion_unmasked {blueprint: {...ChampionBlueprint}, authors: {slot: agent}, tally: {slot: points},
-                   graveyard: [{slot, codename, author, reason}], export_dir}   agent=origin
+                   graveyard: [{slot, codename, author, reason}], export_dir,
+                   saving_attack_id: str | None}   agent=origin
 user_directive    {id, text, hard_steer}
 hard_steer        {id, text}
 run_error         {fatal: bool}         summary = what happened and what to do; agent if one failed

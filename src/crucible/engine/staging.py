@@ -6,25 +6,25 @@ from crucible.contracts import AgentVisualState, RoundKind, RuleCode
 
 RULES: dict[RoundKind, list[tuple[RuleCode, str]]] = {
     RoundKind.DIVERGE: [
-        (RuleCode.BLIND_ORIGIN, "Authors stay secret"),
-        (RuleCode.LIVE_WEB_SCOUT, "Live web scouting"),
+        (RuleCode.BLIND_ORIGIN, "Blind to each other"),
+        (RuleCode.LIVE_WEB_SCOUT, "Live web research"),
     ],
     RoundKind.RED_TEAM: [
-        (RuleCode.BLIND_MASK, "Blind mask on"),
-        (RuleCode.CLONE_HUNT, "Clone hunt on the live web"),
-        (RuleCode.CITATION_REQUIRED, "Attacks need evidence"),
+        (RuleCode.BLIND_MASK, "Authors hidden"),
+        (RuleCode.CLONE_HUNT, "Clone hunt"),
+        (RuleCode.CITATION_REQUIRED, "Prove it or drop it"),
     ],
     RoundKind.MUTATE_OR_KILL: [
-        (RuleCode.FORCED_KILL, "Forced kill: one of each pair dies"),
-        (RuleCode.NO_FEATURE_BOLT_ON, "Fix it without bolting on features"),
+        (RuleCode.FORCED_KILL, "One of each pair dies"),
+        (RuleCode.NO_FEATURE_BOLT_ON, "No bolted-on features"),
     ],
-    RoundKind.CROSS_EXAM: [(RuleCode.CROSS_EXAMINATION, "Every attack is cross-examined")],
+    RoundKind.CROSS_EXAM: [(RuleCode.CROSS_EXAMINATION, "Attacks get tested")],
     RoundKind.BLIND_FINALS: [
-        (RuleCode.BLIND_MASK, "Finalists masked again"),
-        (RuleCode.NO_TIE_RANKING, "Strict ranking, no ties"),
+        (RuleCode.BLIND_MASK, "Labels reshuffled"),
+        (RuleCode.NO_TIE_RANKING, "No ties"),
         (RuleCode.ANTI_INFLATION, "No inflated scores"),
     ],
-    RoundKind.SYNTHESIS: [(RuleCode.FINAL_SYNTHESIS, "One champion, one blueprint")],
+    RoundKind.SYNTHESIS: [(RuleCode.FINAL_SYNTHESIS, "One blueprint")],
 }
 WEB_RULES = {RuleCode.LIVE_WEB_SCOUT, RuleCode.CLONE_HUNT, RuleCode.CITATION_REQUIRED}
 

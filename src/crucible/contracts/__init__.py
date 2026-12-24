@@ -53,11 +53,12 @@ from .rules import (
     ROUND_INDEX,
     ROUND_TITLES,
     SUSTAINED_DAMAGE,
+    TAG_WORDS,
     ModeRules,
 )
 
 __all__ = [
-    "MODE_RULES", "MUTATION_HEAL", "OVERRULED_HEAL", "ROUND_INDEX", "ROUND_TITLES", "SUSTAINED_DAMAGE", "ModeRules",
+    "MODE_RULES", "MUTATION_HEAL", "OVERRULED_HEAL", "ROUND_INDEX", "ROUND_TITLES", "SUSTAINED_DAMAGE", "TAG_WORDS", "ModeRules",
     "AXES", "GREEK_SLOTS", "AgentId", "AgentProvider", "AgentVisualState", "ArenaEvent", "ArenaMode",
     "AttackDraft", "AttackRecord", "ChampionBlueprint", "ChampionSynthesisResponse", "ConceptDraft",
     "ConceptPitch", "CrossExamResponse", "DivergeResponse", "EventCallback", "EventType",

@@ -387,6 +387,7 @@ class CrucibleEngine(LiveSession):
                 "tally": tally.points,
                 "graveyard": graveyard,
                 "export_dir": folder,
+                "saving_attack_id": self.result.saving_attack_id,
             },
         )
         for agent in self.agents:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.console import Console
 from rich.markup import escape
 
-from .contracts import ArenaEvent, IdeationBrief, RunSession
+from .contracts import TAG_WORDS, ArenaEvent, IdeationBrief, RunSession
 from .engine.store import Store
 from .engine.tournament import CrucibleEngine
 from .prompts import TemplateCompiler
@@ -38,7 +38,7 @@ def describe(event: ArenaEvent) -> str | None:
         case "pitch_submitted":
             return f"  {slot} [bold]{escape(p['codename'])}[/]  {escape(p['one_liner'])}"
         case "attack_beam":
-            tag = p["verdict_tag"].replace("_", " ")
+            tag = TAG_WORDS[p["verdict_tag"]]
             return f"  {who}hits {slot}  [red]{tag}[/] ({p['severity'].lower()})  integrity {p['integrity_after']}"
         case "concept_killed":
             return f"  {slot} [red]dies[/]  {escape(p['codename'])}: {escape(p['reason'])}"

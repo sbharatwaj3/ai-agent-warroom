@@ -1007,7 +1007,7 @@ PAYLOAD_KEYS = {
     "finalists_masked": {"labels"},
     "vote_cast": {"ranking", "scores", "rationale"},
     "champion_crowned": {"codename", "tally", "decided_by"},
-    "champion_unmasked": {"blueprint", "authors", "tally", "graveyard", "export_dir"},
+    "champion_unmasked": {"blueprint", "authors", "tally", "graveyard", "export_dir", "saving_attack_id"},
     "user_directive": {"id", "text", "hard_steer"},
     "hard_steer": {"id", "text"},
     "run_error": {"fatal"},
@@ -1978,3 +1978,9 @@ async def test_mock_runs_are_flagged_and_stay_off_the_leaderboard(arena, store):
     assert store.leaderboard() == []
     await arena().run()
     assert {s.agent for s in store.leaderboard()} == set(AgentId)
+
+
+def test_rule_chips_fit_where_they_are_shown():
+    from crucible.engine.staging import RULES
+
+    assert all(len(chip) <= 22 for chips in RULES.values() for _, chip in chips)

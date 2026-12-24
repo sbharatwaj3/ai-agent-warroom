@@ -26,7 +26,7 @@ The person watching asks four questions, in this order. Every layout must answer
 - Only single-width glyphs: block elements, half blocks, braille, box drawing, geometric shapes, Greek. No emoji, no `⚡`.
 - Contrast: body text at least 4.5:1 on its own background, dim text at least 3:1.
 - 160x44 is the showcase; 100x30 must be complete, not squashed: drop secondary detail rather than shrink everything.
-- Authors stay secret until the unmask. The UI may not hint at them.
+- The models never learn who wrote what. The UI does not name authors before the unmask and does not hint at them, but it does show live searches and attackers, so it must not claim that viewers cannot guess.
 - `TEXTUAL_ANIMATIONS=none` gives a still, fully usable interface.
 
 ## Agents
