@@ -115,6 +115,11 @@ class Canvas:
         half = self.bg if y & 1 else self.fg
         half[i] = color if alpha >= 1 else mix(half[i], color, alpha)
 
+    def spark(self, x: int, y: int, color: int, alpha: float = 1.0) -> None:
+        """A pixel that never lands on words."""
+        if 0 <= x < self.w and 0 <= y < self.h * 2 and self.ch[(y >> 1) * self.w + x] in " ▀":
+            self.px(x, y, color, alpha)
+
     def line(self, y: int) -> str:
         """What a row reads like, for tests; a pixel cell of one colour counts as a space."""
         cells = range(y * self.w, (y + 1) * self.w)

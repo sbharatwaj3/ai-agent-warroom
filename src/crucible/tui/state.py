@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -39,6 +40,14 @@ class Cue:
 
 
 @dataclass(slots=True)
+class Search:
+    agent: AgentId
+    text: str
+    kind: str
+    at: float
+
+
+@dataclass(slots=True)
 class Agent:
     id: AgentId
     state: AgentVisualState = AgentVisualState.IDLE
@@ -46,6 +55,7 @@ class Agent:
     was_working: bool = False
     line: str = ""
     kind: str = "status"  # what `line` is: status, search or stream
+    look_up: Search | None = None  # the search behind `line` when kind is search
     raw: str = ""
 
     @property
@@ -56,14 +66,6 @@ class Agent:
         """0 idle .. 1 working, eased over the change."""
         k = ease((now - self.since) / 1.2)
         return (1 - k) * self.was_working + k * self.working
-
-
-@dataclass(slots=True)
-class Search:
-    agent: AgentId
-    text: str
-    kind: str
-    at: float
 
 
 @dataclass(slots=True)
@@ -153,6 +155,7 @@ class Concept:
 @dataclass(slots=True)
 class Ballot:
     cue: Cue
+    voter: AgentId
     ranking: list[str]
     scores: dict[str, dict[str, int]]
     rationale: str
@@ -205,6 +208,7 @@ class ArenaState:
         self._free_at = 0.0
         self._cues: list[Cue] = []
         self._cues_before_round = 0
+        self._moments: list[tuple[Cue, float, str, object]] = []
 
     # --- reading ---------------------------------------------------------------------------------
 
@@ -217,6 +221,20 @@ class ArenaState:
     def flying(self, now: float, tail: float = 1.2) -> list[Hit]:
         """Hits in the air or still throwing sparks."""
         return [h for h in self.hits if h.at <= now < h.lands + tail]
+
+    def moment(self, now: float) -> tuple[str, object, float] | None:
+        """The newest thing worth explaining: (kind, object, when it showed)."""
+        return next(self.moments(now), None)
+
+    def moments(self, now: float) -> Iterator[tuple[str, object, float]]:
+        """Everything that has been staged, newest first."""
+        for cue, delay, kind, thing in reversed(self._moments):
+            if cue.at + delay <= now:
+                yield kind, thing, cue.at + delay
+
+    def next_slot(self, now: float) -> str | None:
+        """Whose scene is waiting in the wings, if any."""
+        return next((t.slot for cue, _, _, t in self._moments if cue.at > now and hasattr(t, "slot")), None)
 
     def last_ruling(self, now: float) -> RulingShown | None:
         return next((r for r in reversed(self.rulings) if r.at <= now), None)
@@ -241,6 +259,9 @@ class ArenaState:
         self.last_ms, self.last_at = event.timestamp_ms, now
         if event.event_type != "hard_steer":  # its text already arrived as a user_directive
             getattr(self, f"_on_{event.event_type}")(event, event.payload, now)
+
+    def _remember(self, kind: str, thing: object, cue: Cue, delay: float = 0.0) -> None:
+        self._moments.append((cue, delay, kind, thing))
 
     def _cue(self, kind: str, now: float) -> Cue:
         at = max(now, self._free_at)
@@ -302,7 +323,7 @@ class ArenaState:
         self.searches.append(search)
         if agent := self._agent(e):
             self._set_state(agent, AgentVisualState.SEARCHING_WEB, now)
-            agent.line, agent.kind = search.text, "search"
+            agent.line, agent.kind, agent.look_up = search.text, "search", search
 
     def _on_pitch_submitted(self, e: ArenaEvent, p: dict, now: float) -> None:
         cue = self._cue("pitch", now)
@@ -325,10 +346,12 @@ class ArenaState:
                 p["integrity_before"], p["integrity_after"])
         )  # fmt: skip
         self._change_level(concept, cue, TRAVEL, p["integrity_after"])
+        self._remember("hit", self.hits[-1], cue, TRAVEL)
 
     def _on_concept_killed(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
             concept.alive, concept.reason, concept.killed = False, clean(p["reason"]), self._cue("kill", now)
+            self._remember("kill", concept, concept.killed)
 
     def _on_concept_mutated(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
@@ -336,6 +359,7 @@ class ArenaState:
             concept.codename, concept.one_liner = clean(p["codename"]), clean(p["one_liner"])
             concept.mutations = [clean(m) for m in p["mutation_log"]]
             self._change_level(concept, concept.mutated, 0.2, p["integrity"])
+            self._remember("mutation", concept, concept.mutated)
 
     def _on_tribunal_ruling(self, e: ArenaEvent, p: dict, now: float) -> None:
         if not (concept := self.concepts.get(e.target_slot)):
@@ -347,17 +371,21 @@ class ArenaState:
                         clean(p["killing_argument"]))
         )  # fmt: skip
         self._change_level(concept, cue, 0.3, p["integrity_after"])
+        self._remember("ruling", self.rulings[-1], cue)
 
     def _on_finalists_masked(self, e: ArenaEvent, p: dict, now: float) -> None:
         self.finalists = list(p["labels"])
 
     def _on_vote_cast(self, e: ArenaEvent, p: dict, now: float) -> None:
-        self.votes[e.agent] = Ballot(self._cue("vote", now), list(p["ranking"]), p["scores"], clean(p["rationale"]))
+        ballot = Ballot(self._cue("vote", now), e.agent, list(p["ranking"]), p["scores"], clean(p["rationale"]))
+        self.votes[e.agent] = ballot
+        self._remember("vote", ballot, ballot.cue)
 
     def _on_champion_crowned(self, e: ArenaEvent, p: dict, now: float) -> None:
         if e.target_slot in self.concepts:
             self.champion, self.crowned = e.target_slot, self._cue("crown", now)
             self.tally, self.decided_by = p["tally"], clean(p["decided_by"])
+            self._remember("crown", self.concepts[self.champion], self.crowned)
 
     def _on_champion_unmasked(self, e: ArenaEvent, p: dict, now: float) -> None:
         self.unmasked, self.export_dir = p, p["export_dir"]

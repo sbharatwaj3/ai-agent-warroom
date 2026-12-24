@@ -1,4 +1,5 @@
 import ast
+import time
 from pathlib import Path
 
 import pytest
@@ -8,8 +9,10 @@ from crucible.contracts import AgentId, AgentVisualState, ArenaEvent, ArenaMode,
 from crucible.tui import state as state_module
 from crucible.tui.arena_canvas import BOLD, STRIKE, Canvas, contrast, mix
 from crucible.tui.lettering import BIG, SMALL, banner_width, draw_banner
+from crucible.tui.stages import STAGES
 from crucible.tui.state import ArenaState
 from crucible.tui.text import cells, fit, short_url, tail, wrap
+from crucible.tui.theme import THEMES, View
 
 
 def play(events, until=None, now=None) -> ArenaState:
@@ -130,6 +133,16 @@ def test_error_stops_the_agent_and_fatal_is_kept():
     assert s.fatal == "Two agents are out" and s.finished
 
 
+def test_moment_is_the_newest_scene_on_stage():
+    s = play(script())
+    first = s.hits[0]
+    assert s.moment(first.at) is None
+    assert s.moment(first.lands)[:2] == ("hit", first)
+    beta = s.concepts["β"]
+    assert s.moment(beta.killed_at)[:2] == ("kill", beta)
+    assert s.moment(1e9)[0] == "crown"
+
+
 def test_events_about_unknown_slots_are_ignored():
     s = ArenaState()
     for e in script():
@@ -182,7 +195,8 @@ def test_tail_keeps_the_newest_words():
 
 def test_short_url_drops_the_noise():
     assert short_url("https://www.github.com/actions/stale/", 40) == "github.com/actions/stale"
-    assert short_url("https://github.com/tmux-plugins/tmux-resurrect", 24) == "github.com/tmux-plugins…"
+    assert short_url("https://github.com/tmux-plugins/tmux-resurrect", 31) == "github.com/…/tmux-resurrect"
+    assert short_url("https://github.com/tmux-plugins/tmux-resurrect", 18) == "…/tmux-resurrect"
 
 
 def test_canvas_clips_everything_at_its_edges():
@@ -241,3 +255,190 @@ def test_banner_draws_letters_and_reports_its_width(font):
 
 def test_contrast_matches_wcag():
     assert round(contrast(0, 0xFFFFFF), 1) == 21.0
+
+
+# --- the four stages -----------------------------------------------------------------------------
+
+MODES = list(ArenaMode)
+NASTY = "[bold red]x[/] [/] \n\r\x1b[2J 日本語 🎯 " + "pneumonoultramicroscopic" * 12
+
+
+def moments(mode) -> dict[str, float]:
+    """Times (seconds) worth looking at in the scripted run."""
+    s = play(script(mode))
+    hit, dead = s.hits[1], s.graveyard()[0]
+    return {
+        "opening": 0.2,
+        "searching": 9.0,
+        "writing": 14.0,
+        "beam": hit.at + 0.3,
+        "impact": hit.lands + 0.2,
+        "ruling": s.rulings[0].at + 0.5 if s.rulings else hit.lands + 1.0,
+        "kill": dead.killed_at + 0.9,
+        "finals": min(b.cue.at for b in s.votes.values()) + 0.5,
+        "champion": s.crowned.at + 1.9,
+        "over": s.last_ms / 1000 + 60,
+    }
+
+
+def frame(mode, size, at, events=None) -> Canvas:
+    s = ArenaState()
+    for e in events or script(mode):
+        if e.timestamp_ms <= at * 1000:
+            s.apply(e)
+    c = Canvas(*size)
+    STAGES[mode].draw(c, View(s, at, int(at * 1000)))
+    c.flush()
+    return c
+
+
+def words(c: Canvas) -> str:
+    return "\n".join(c.line(y) for y in range(c.h))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_every_mode_draws_every_moment_at_every_size(mode):
+    for name, at in moments(mode).items():
+        for size in ((100, 28), (160, 42), (120, 34), (80, 22), (40, 9), (230, 60)):
+            c = frame(mode, size, at)
+            assert all(cells("".join(s.text for s in strip)) == size[0] for strip in c.strips), (name, size)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_empty_state_still_draws(mode):
+    c = Canvas(100, 28)
+    STAGES[mode].draw(c, View(ArenaState(), 0.0))
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_hostile_and_endless_text_is_shown_literally_and_stays_in_place(mode):
+    events = []
+    for e in script(mode, topic=NASTY):
+        p = {k: NASTY if k in ("codename", "one_liner", "demo_moment", "killing_argument", "demanded_fix", "reason",
+                               "reasoning", "exhibit_url", "rationale", "decided_by", "text", "title") else v
+             for k, v in e.payload.items()}  # fmt: skip
+        if "evidence_urls" in p:
+            p["evidence_urls"] = [NASTY] * 9
+        if "mutation_log" in p:
+            p["mutation_log"] = [NASTY] * 9
+        events.append(e.model_copy(update={"payload": p, "summary": NASTY, "detail": NASTY, "url_or_query": NASTY}))
+    for at in moments(mode).values():
+        for size in ((100, 28), (160, 42)):
+            c = frame(mode, size, at, events)
+            assert all(cells("".join(s.text for s in strip)) == size[0] for strip in c.strips)
+    assert "[bold red]x[/]" in words(frame(mode, (160, 42), 26.0, events))
+
+
+def test_the_four_modes_are_different_places():
+    at = moments(ArenaMode.WARROOM)["impact"]
+    seats = {}
+    for mode in MODES:
+        c = frame(mode, (160, 42), at)
+        rows = words(c).split("\n")
+        seats[mode] = tuple(
+            next(((y, r.index(CONCEPTS[s][0][:7])) for y, r in enumerate(rows) if CONCEPTS[s][0][:7] in r), None)
+            for s in "αγεζ"
+        )
+    assert len(set(seats.values())) == 4
+    assert len({THEMES[m].bg for m in MODES}) == 4
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_each_stage_answers_who_is_doing_what_and_why(mode):
+    s = play(script(mode), is_type("attack_beam", 2))
+    now = s.hits[1].lands + 3
+    c = Canvas(160, 42)
+    STAGES[mode].draw(c, View(s, now))
+    text = words(c)
+    assert "GPT" in text and "attacking α" in text
+    assert "Matching a diff to a prose decision" in text  # the argument itself, not only its tag
+    assert "adr.github.io/adr-tooling" in text
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("size", [(100, 28), (160, 42)])
+def test_a_fired_rule_is_lit_then_cools(mode, size):
+    if mode is ArenaMode.COLOSSEUM and size[0] == 100:
+        pytest.skip("the cabinet has no room for rules at 100 columns")
+    s = play(script(mode), is_type("rule_triggered"))
+    at = s.rules[RuleCode.BLIND_ORIGIN].at
+
+    def look(now):
+        c = Canvas(*size)
+        STAGES[mode].draw(c, View(s, now))
+        i = next(y * c.w + c.line(y).index("Authors hidden") for y in range(c.h) if "Authors hidden" in c.line(y))
+        return c.fg[i], c.bg[i], c.at[i]
+
+    assert look(at + 0.1) != look(at + 30)
+    assert look(at + 30) == look(at + 60)
+
+
+def test_a_beam_flies_in_the_war_room_but_never_in_the_studio():
+    s = play(script(), is_type("attack_beam"))
+    in_flight = s.hits[0].at + 0.3
+    hits = s.hits
+
+    def picture(mode, shown):
+        s.hits = shown
+        c = Canvas(160, 42)
+        STAGES[mode].draw(c, View(s, in_flight))
+        return c.ch, c.fg, c.bg
+
+    assert picture(ArenaMode.STUDIO, hits) == picture(ArenaMode.STUDIO, [])
+    assert picture(ArenaMode.WARROOM, hits) != picture(ArenaMode.WARROOM, [])
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_dead_are_struck_through(mode):
+    s = play(script(mode))
+    c = Canvas(160, 42)
+    STAGES[mode].draw(c, View(s, s.busy_until + 5))
+    struck = "".join(ch for ch, at in zip(c.ch, c.at, strict=True) if at & STRIKE)
+    assert "Interrupt Ledger" in struck and "Tidewrack" not in struck
+
+
+def test_tribunal_stamps_a_ruling_and_clears_it():
+    s = play(script(ArenaMode.TRIBUNAL), is_type("tribunal_ruling"))
+    ruling, gold = s.rulings[0], THEMES[ArenaMode.TRIBUNAL].accent
+
+    def gold_cells(now):
+        c = Canvas(160, 42)
+        STAGES[ArenaMode.TRIBUNAL].draw(c, View(s, now))
+        return c.bg.count(gold)
+
+    assert gold_cells(ruling.at + 0.6) > 160 * 6 > gold_cells(ruling.at + 4) * 3
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_words_are_legible_on_their_ground(mode):
+    t = THEMES[mode]
+    for ground in (t.bg, t.raised):
+        assert contrast(t.text, ground) >= 4.5 and contrast(t.dim, ground) >= 4.5
+        assert contrast(t.damage_text, ground) >= 4.5
+        for main, _ in t.agents.values():
+            assert contrast(main, ground) >= 4.5
+    assert contrast(0xFFFFFF, t.stamp) >= 4.5
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_frame_is_cheap(mode):
+    s = play(script(mode), is_type("attack_beam", 3))
+    c = Canvas(160, 42)
+    start, n = s.hits[-1].at, 40
+    STAGES[mode].draw(c, View(s, start))
+    c.flush()
+    began = time.perf_counter()
+    for i in range(n):
+        STAGES[mode].draw(c, View(s, start + i / 15))
+        c.flush()
+    assert (time.perf_counter() - began) / n < 0.020
+
+
+def test_an_idle_studio_repaints_nothing():
+    s = play(script(ArenaMode.STUDIO), is_type("round_started", 4))
+    studio, now, c = STAGES[ArenaMode.STUDIO], s.busy_until + 10, Canvas(160, 42)
+    studio.draw(c, View(s, now))
+    c.flush()
+    assert not studio.moving(View(s, now))
+    studio.draw(c, View(s, now + 5))
+    assert c.flush() == []

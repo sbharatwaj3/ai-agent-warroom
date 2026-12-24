@@ -32,7 +32,7 @@ def wrap(text: str, width: int, lines: int) -> tuple[str, ...]:
     """At most `lines` lines, greedy; the last one carries `…` if anything was dropped."""
     out: list[str] = []
     words = text.split()
-    while words and width > 0:
+    while words and width > 0 and lines > 0:
         if len(out) == lines - 1:
             out.append(fit(" ".join(words), width))
             break
@@ -65,14 +65,12 @@ def tail(text: str, width: int, lines: int) -> tuple[str, ...]:
 
 @lru_cache(maxsize=2048)
 def short_url(url: str, width: int) -> str:
-    """No scheme, no www, no trailing slash; cut between path segments."""
+    """No scheme, no www, no trailing slash. The middle goes first: the last segment names the thing."""
     bare = url.split("://", 1)[-1].removeprefix("www.").rstrip("/")
     if cells(bare) <= width:
         return bare
-    kept = ""
-    for part in bare.split("/"):
-        longer = f"{kept}/{part}" if kept else part
-        if cells(longer) + 1 > width:
-            break
-        kept = longer
-    return f"{kept}…" if kept else fit(bare, width)
+    host, *path = bare.split("/")
+    for short in (f"{host}/…/{path[-1]}", f"…/{path[-1]}") if path else ():
+        if cells(short) <= width:
+            return short
+    return fit(bare, width)
