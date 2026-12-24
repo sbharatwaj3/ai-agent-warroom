@@ -58,10 +58,11 @@ def draw_melt(
     splashes: Sequence[tuple[float, float, float]] = (),
     gold: float = 0.0,
 ) -> None:
-    """Fill cells (x, y, w, h). `burners` are ((main, light), energy 0..1) from left to right; `splashes` are
+    """Fill the empty cells (x, y, w, h). `burners` are ((main, light), energy 0..1) from left to right; `splashes` are
     (x in -1..1, y in -1..1, seconds since impact); `gold` 0..1 turns the whole pool to poured metal."""
     n = len(burners)
-    if not n:
+    x, y, w, h = max(0, x), max(0, y), min(w, c.w - max(0, x)), min(h, c.h - max(0, y))
+    if not n or w < 2 or h < 1:
         return
     ramps = [
         _ramp(ground, mix(main, 0xD9921A, gold), mix(light, 0xFFD36B, gold)) for (main, light), _ in burners
@@ -73,16 +74,17 @@ def draw_melt(
         for i in range(n)
     ]
     heat = 0.42 + 0.5 * min(1.0, sum(e for _, e in burners) / max(1, n) + 0.25)
-    rings = [(sx, sy, age * 1.5, exp(-age * 2.2) * 0.8) for sx, sy, age in splashes if 0 <= age < 1.6]
+    rings = [(sx, sy, age * 1.5, exp(-age * 2.2) * 0.4) for sx, sy, age in splashes if 0 <= age < 1.6]
     aspect = h * 2 / w
     across = [sin(i * 0.115 - now * 0.8) for i in range(w)]
     fine = [sin(i * 0.27 + now * 1.3) for i in range(w)]
-    top = STEPS - 1
+    top, chars = STEPS - 1, c.ch
     for j, row in enumerate(_shape(w, h)):
         ny = (j + 0.5) / h - 1
         sway = 0.16 * sin(ny * 3.4 + now * 0.9)
         lift, grain = sin(ny * 5.3 + now * 0.6), sin(ny * 11 - now * 1.1)
-        py = y * 2 + j
+        start = (y + (j >> 1)) * c.w + x
+        half = c.bg if j & 1 else c.fg
         for i, nx, falloff in row:
             wx, wy = nx + sway, ny + 0.15 * across[i]
             best = second = 0.0
@@ -100,8 +102,8 @@ def draw_melt(
                 level = 0.88
             for sx, sy, radius, power in rings:
                 gap = abs(((nx - sx) ** 2 + ((ny - sy) * aspect) ** 2) ** 0.5 - radius)
-                if gap < 0.16:
-                    level += power * (1 - gap / 0.16)
+                if gap < 0.13:
+                    level += power * (1 - gap / 0.13)
             ramp = ramps[owner]
             contest = second / best
             if contest > 0.86 and gold < 0.5:
@@ -110,4 +112,4 @@ def draw_melt(
                     ramp = seam
             step = int(level * falloff * top)
             if step > 1:
-                c.px(x + i, py, ramp[step if step < top else top])
+                chars[start + i], half[start + i] = "▀", ramp[step if step < top else top]

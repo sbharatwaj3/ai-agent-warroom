@@ -63,9 +63,10 @@ class Canvas:
         self.fg, self.bg, self.at = [0] * n, [0] * n, [0] * n
         self._shown: list[tuple | None] = [None] * height
         self.strips = [Strip.blank(width) for _ in range(height)]
+        self._wide = False  # a two-cell character was written since the last clear
 
     def clear(self, bg: int) -> None:
-        n = self.w * self.h
+        n, self._wide = self.w * self.h, False
         self.ch, self.fg, self.bg, self.at = [" "] * n, [bg] * n, [bg] * n, [0] * n
 
     def fill(self, x: int, y: int, w: int, h: int, bg: int) -> None:
@@ -96,6 +97,7 @@ class Canvas:
             return end
         for char in s:
             size = get_character_cell_size(char)
+            self._wide |= size == 2
             if size and x >= 0 and x + size <= self.w:
                 i = y * self.w + x
                 for j, part in enumerate((char, "")[:size]):  # "" marks the right half of a wide character
@@ -114,6 +116,13 @@ class Canvas:
             self.ch[i], self.fg[i], self.at[i] = "▀", self.bg[i], 0
         half = self.bg if y & 1 else self.fg
         half[i] = color if alpha >= 1 else mix(half[i], color, alpha)
+
+    def paste(self, other: Canvas, row: int, a: int, b: int, x: int, y: int) -> None:
+        """Copy cells a..b of a row of another canvas to (x, y). Both ends must fit."""
+        i, j, n = y * self.w + x, row * other.w + a, b - a
+        self.ch[i : i + n], self.fg[i : i + n] = other.ch[j : j + n], other.fg[j : j + n]
+        self.bg[i : i + n], self.at[i : i + n] = other.bg[j : j + n], other.at[j : j + n]
+        self._wide |= other._wide
 
     def spark(self, x: int, y: int, color: int, alpha: float = 1.0) -> None:
         """A pixel that never lands on words."""
@@ -136,15 +145,18 @@ class Canvas:
                 continue
             x0, x1 = 0, self.w
             if old:
-                same = [all(new[x] == was[x] for new, was in zip(row, old, strict=True)) for x in range(self.w)]
-                x0, x1 = same.index(False), self.w - same[::-1].index(False)
+                pairs = [(new, was) for new, was in zip(row, old, strict=True) if new != was]
+                while all(new[x0] == was[x0] for new, was in pairs):
+                    x0 += 1
+                while all(new[x1 - 1] == was[x1 - 1] for new, was in pairs):
+                    x1 -= 1
             dirty.append((y, x0, x1))
             self._shown[y] = row
             self.strips[y] = self._strip(*row)
         return dirty
 
     def _strip(self, ch: list[str], fg: list[int], bg: list[int], at: list[int]) -> Strip:
-        if "" in ch or not "".join(ch).isascii():
+        if self._wide:
             ch = self._mend(ch)
         segments, start = [], 0
         for x in range(1, self.w + 1):

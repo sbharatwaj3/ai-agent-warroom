@@ -41,9 +41,7 @@ def centred(c: Canvas, y: int, bg: int, draw: Callable[[Canvas], None], flush_ri
     if not used:
         return
     a, b = used[0], used[-1] + 1
-    i = y * c.w + ((c.w - (b - a)) // 2 if flush_right is None else flush_right - (b - a))
-    for mine, theirs in ((c.ch, scratch.ch), (c.fg, scratch.fg), (c.bg, scratch.bg), (c.at, scratch.at)):
-        mine[i : i + b - a] = theirs[a:b]
+    c.paste(scratch, 0, a, b, (c.w - (b - a)) // 2 if flush_right is None else flush_right - (b - a), y)
 
 
 def bar(c: Canvas, x: int, y: int, w: int, value: float, was: float, fill: int, lost: int, track: int) -> None:
@@ -123,7 +121,7 @@ def draw_directives(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme, le
         if room < 12:
             return
         heat = max(0.0, 1 - (v.now - directive.at) / LIT)
-        label = f" {fit(directive.text, min(60, room - 2))} "
+        label = f" {'!' if directive.hard else ''}{fit(directive.text, min(60, room - 3))} "
         ground = mix(theme.raised, theme.accent, heat)
         c.text(x, y, label, theme.bg if heat > 0.45 else theme.text, ground)
         x += cells(label) + 1
@@ -201,7 +199,7 @@ class WhisperBar(Input):
 
     def __init__(self) -> None:
         super().__init__(
-            placeholder="Press / to whisper.  Enter: heard next round.  !text: restart this round with it",
+            placeholder="Press / to whisper. Enter asks from the next round, !text restarts this one",
             id="whisper", compact=True, select_on_focus=False,
         )  # fmt: skip
 

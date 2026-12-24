@@ -94,3 +94,22 @@ def draw_banner(
                         if (shade := pick(px, py)) is not None:
                             c.px(x + px, y + py, shade)
         left += (len(glyph[0]) + 1) * scale
+
+
+def _halves(name: str) -> tuple[str, ...]:
+    words = name.split()
+    cuts = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    return min(cuts, key=lambda pair: max(map(len, pair)), default=())
+
+
+def name_plate(
+    name: str, w: int, room: int, sizes: tuple[tuple[Font, int], ...] = ((BIG, 1), (SMALL, 1))
+) -> tuple[Font, int, tuple[str, ...]] | None:
+    """The first (font, scale) in which the whole name fits `w` cells and `room` rows, on one or two lines."""
+    for font, scale in sizes:
+        for lines in ((name,), _halves(name)):
+            widths = [banner_width(line, font, scale) for line in lines]
+            high = len(lines) * (font.height * scale + 2) // 2
+            if lines and all(n and n <= w for n in widths) and high <= room:
+                return font, scale, lines
+    return None

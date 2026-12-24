@@ -10,7 +10,7 @@ from .arena_canvas import BOLD, STRIKE, Canvas, mix
 from .icons import draw_emblem
 from .lettering import BIG, SMALL, banner_width, draw_banner
 from .state import DRAIN, TRAVEL, Concept, Hit, ease
-from .text import cells, fit, tail, wrap
+from .text import fit, tail, wrap
 from .theme import GLYPHS, NAMES, THEMES, View
 from .widgets import (
     centre,
@@ -82,7 +82,7 @@ def draw(c: Canvas, v: View) -> None:
                 _fighter(c, p, concept, v)
         _semis(c, p, v)
         for hit in v.s.flying(v.now, 1.4):
-            _strike(c, p, hit, v.now)
+            _strike(c, p, hit, v)
         for concept in v.s.graveyard():
             _shatter(c, p, concept, v.now)
         draw_moment(c, p.m, p.moment, c.w - 2 * p.m, 4 if p.roomy else 3, v, T)
@@ -234,6 +234,13 @@ def _tree(c: Canvas, p: Plan, v: View) -> None:
 def _winner(c: Canvas, p: Plan, v: View) -> None:
     name = v.s.concepts[v.s.champion].codename
     age = v.now - v.s.crowned.at - CLIMB
+    if age < 1.8:
+        for i in range(48):
+            angle, speed = i * 2.399, 14 + (i * 13) % 30
+            px = p.cx + cos(angle) * (24 + speed * age)
+            py = p.crown * 2 + 3 + sin(angle) * speed * age * 0.6 + 9 * age * age
+            if p.crown * 2 <= py < p.moment * 2:  # it never falls across the words
+                c.spark(int(px), int(py), (SUN, PINK, BONE)[i % 3], 1 - age / 1.8)
     font = BIG if (banner_width(name, BIG) or 999) <= c.w - 8 else SMALL
     width = banner_width(name, font)
     if width and width <= c.w - 8 and p.roomy:
@@ -244,13 +251,6 @@ def _winner(c: Canvas, p: Plan, v: View) -> None:
     else:
         label = f"  {fit(name, c.w - 8)}  "
         centre(c, 0, c.w, p.crown, label, T.bg, SUN, BOLD)
-        width = cells(label)
-    if age < 1.8:
-        for i in range(48):
-            angle, speed = i * 2.399, 14 + (i * 13) % 30
-            px = p.cx + cos(angle) * (width / 2 + speed * age)
-            py = p.crown * 2 + 3 + sin(angle) * speed * age * 0.6 + 9 * age * age
-            c.spark(int(px), int(py), (SUN, PINK, BONE)[i % 3], 1 - age / 1.8)
 
 
 def _health(c: Canvas, x: int, y_px: int, w: int, rows: int, concept: Concept, v: View) -> None:
@@ -327,13 +327,13 @@ def _semis(c: Canvas, p: Plan, v: View) -> None:
                 c.text(x + 3, y + 2 + len(lines) + k, line, mix(SUN, T.raised, 0.4) if beaten else SUN)
 
 
-def _strike(c: Canvas, p: Plan, hit: Hit, now: float) -> None:
+def _strike(c: Canvas, p: Plan, hit: Hit, v: View) -> None:
     """The attack races down the bracket like a light cycle, lands, and the damage pops out of the card."""
-    if hit.agent is None:
+    if hit.agent not in v.s.agents:
         return
-    order = ("claude", "gemini", "gpt").index(hit.agent.value)
+    now, order = v.now, list(v.s.agents).index(hit.agent)
     main, light = T.agents[hit.agent]
-    start = p.m + order * ((c.w - 2 * p.m) // 3) + 3
+    start = p.m + order * ((c.w - 2 * p.m) // len(v.s.agents)) + 3
     end = p.fighter(hit.slot)
     path = [(start, (p.corner + 3) * 2), (start, p.low * 2), (end, p.low * 2), (end, p.cards * 2 - 1)]
     age = now - hit.lands
@@ -373,6 +373,12 @@ def _shout(c: Canvas, p: Plan, words: str, age: float, color: int) -> None:
     draw_banner(c, p.cx - width // 2, y + 1, words, 0xFFFFFF if age < 0.08 else color, font)
 
 
+def _clearing(c: Canvas, p: Plan, x: int, w: int, h: int) -> None:
+    """Room in the tree for large letters, without touching the corners above it."""
+    top = max(p.crown, p.semis - (3 if p.roomy else 2))
+    c.fill(x, top, w, h, T.bg)
+
+
 def _knockout(c: Canvas, p: Plan, v: View) -> None:
     for concept in v.s.graveyard():
         age = v.now - concept.killed_at
@@ -381,7 +387,7 @@ def _knockout(c: Canvas, p: Plan, v: View) -> None:
         scale = 2 if p.roomy else 1
         width = banner_width("K.O.", BIG, scale)
         x, y = p.cx - width // 2, (p.semis - (2 if p.roomy else 1)) * 2 + round(3 * sin(age * 60) * max(0, 0.3 - age))
-        c.fill(x - 4, y // 2 - 1, width + 8, BIG.rows * scale + 2, T.bg)
+        _clearing(c, p, x - 4, width + 8, BIG.rows * scale + 2)
         draw_banner(c, x, y + scale, "K.O.", 0x8C1250, BIG, scale)
         draw_banner(c, x, y, "K.O.", 0xFFFFFF if age < 0.1 else SUN, BIG, scale)
 
@@ -434,5 +440,5 @@ def _fanfare(c: Canvas, p: Plan, v: View) -> None:
     width = banner_width(words, BIG, scale)
     x, y = p.cx - width // 2, (p.semis - (2 if p.roomy else 1)) * 2
     shown = int(ease(age / 0.35) * width)
-    c.fill(x - 4, y // 2 - 1, width + 8, BIG.rows * scale + 2, T.bg)
+    _clearing(c, p, x - 4, width + 8, BIG.rows * scale + 2)
     draw_banner(c, x, y, words, lambda px, _py: SUN if px < shown else None, BIG, scale)

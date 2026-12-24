@@ -13,12 +13,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from crucible.contracts import AgentId, AgentVisualState, ArenaEvent, RoundKind, RuleCode
+from crucible.contracts import GREEK_SLOTS, AgentId, AgentVisualState, ArenaEvent, RoundKind, RuleCode
 
 TRAVEL = 0.55  # seconds a beam needs to reach its card
 DRAIN = 0.8  # seconds an integrity bar takes to settle
 KILL_TIME = 1.7  # seconds from the strike to the grave
 LONGEST_LAG = 9.0  # the further staging falls behind, the faster it plays
+SLOTS = "".join(GREEK_SLOTS)
 SCENE = {"pitch": 0.35, "attack": 1.5, "kill": 2.2, "mutate": 0.9, "ruling": 2.8, "vote": 1.2, "crown": 2.0}
 
 
@@ -157,7 +158,6 @@ class Ballot:
     cue: Cue
     voter: AgentId
     ranking: list[str]
-    scores: dict[str, dict[str, int]]
     rationale: str
 
 
@@ -184,7 +184,6 @@ class ArenaState:
         self.round_index = 0
         self.round_title = ""
         self.round_at = 0.0
-        self.restarted = False
         self.rules: dict[RuleCode, Rule] = {}
         self.concepts: dict[str, Concept] = {}
         self.hits: list[Hit] = []
@@ -213,7 +212,7 @@ class ArenaState:
     # --- reading ---------------------------------------------------------------------------------
 
     def graveyard(self) -> list[Concept]:
-        return [c for c in self.concepts.values() if not c.alive]
+        return sorted((c for c in self.concepts.values() if not c.alive), key=lambda c: SLOTS.find(c.slot))
 
     def last_hit(self, now: float) -> Hit | None:
         return next((h for h in reversed(self.hits) if h.lands <= now), None)
@@ -243,7 +242,7 @@ class ArenaState:
         return [h for h in self.hits if h.slot == slot and h.lands <= now]
 
     def visible(self, now: float) -> list[Concept]:
-        return sorted((c for c in self.concepts.values() if c.born.at <= now), key=lambda c: "αβγδεζ".find(c.slot))
+        return sorted((c for c in self.concepts.values() if c.born.at <= now), key=lambda c: SLOTS.find(c.slot))
 
     def crowned_by(self, now: float) -> bool:
         return self.crowned is not None and self.crowned.at <= now
@@ -285,7 +284,7 @@ class ArenaState:
             self._free_at = max([now, *(c.at + 1 for c in self._cues[self._cues_before_round :])])
         self._cues_before_round = len(self._cues)
         self.round_kind, self.round_index = e.round_kind, p["index"]
-        self.round_title, self.round_at, self.restarted = clean(p["title"]), now, p["restart"]
+        self.round_title, self.round_at = clean(p["title"]) + (", restarted" if p["restart"] else ""), now
         for agent in self.agents.values():
             agent.line, agent.kind = "", "status"
 
@@ -377,7 +376,10 @@ class ArenaState:
         self.finalists = list(p["labels"])
 
     def _on_vote_cast(self, e: ArenaEvent, p: dict, now: float) -> None:
-        ballot = Ballot(self._cue("vote", now), e.agent, list(p["ranking"]), p["scores"], clean(p["rationale"]))
+        ranking = [slot for slot in p["ranking"] if slot in self.concepts]
+        if not ranking:
+            return
+        ballot = Ballot(self._cue("vote", now), e.agent, ranking, clean(p["rationale"]))
         self.votes[e.agent] = ballot
         self._remember("vote", ballot, ballot.cue)
 

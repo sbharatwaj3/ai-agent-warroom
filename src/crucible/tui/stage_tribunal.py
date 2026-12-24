@@ -8,7 +8,7 @@ from crucible.contracts import AgentId, ArenaMode
 
 from .arena_canvas import BOLD, STRIKE, Canvas, mix
 from .icons import draw_emblem
-from .lettering import BIG, SMALL, Font, banner_width, draw_banner
+from .lettering import BIG, banner_width, draw_banner, name_plate
 from .state import DRAIN, Concept, ease
 from .text import cells, fit, short_url, tail, wrap
 from .theme import GLYPHS, NAMES, THEMES, View
@@ -45,19 +45,19 @@ def draw(c: Canvas, v: View) -> None:
     scale_h = 9 if roomy else 6
     if not v.s.visible(v.now):
         y += (c.h - y - 27) // 2 if roomy else 2
-        _scale(c, y, scale_h, 0.0, v.now, None)
+        draw_scale(c, y, scale_h, 0.0, v.now, None)
         _counsel(c, y + scale_h + (2 if roomy else 1), v, roomy)
     else:
         slot, moment = _on_the_stand(v)
         concept = v.s.concepts[slot]
-        _scale(c, y, scale_h, _tilt(v, slot), v.now, _counts(v, slot))
+        draw_scale(c, y, scale_h, _tilt(v, slot), v.now, _counts(v, slot))
         stand = y + scale_h + 1
         _stand(c, stand, concept, v, roomy)
         _rails(c, y - (1 if roomy else 0), concept, moment, v, roomy)
-        _docket(c, c.h - (6 if roomy else 5), slot, v, roomy)
+        _docket(c, c.h - (7 if roomy else 5), slot, v, roomy)
         _stamp(c, stand, v, roomy)
-        centred(c, c.h - 2, T.bg, lambda s: draw_bench(s, 0, 0, c.w - 2, v, T))
-    centred(c, c.h - 1, T.bg, lambda s: draw_directives(s, 0, 0, c.w - 4, v, T))
+        centred(c, c.h - (3 if roomy else 2), T.bg, lambda s: draw_bench(s, 0, 0, c.w - 2, v, T))
+    centred(c, c.h - (2 if roomy else 1), T.bg, lambda s: draw_directives(s, 0, 0, c.w - 4, v, T))
 
 
 def _header(c: Canvas, y: int, v: View) -> None:
@@ -104,10 +104,11 @@ def _tilt(v: View, slot: str) -> float:
     return (level - 60) / 40 if level > 60 else (level - 60) / 60
 
 
-def _scale(c: Canvas, y: int, h: int, tilt: float, now: float, counts: tuple[int, int] | None) -> None:
+def draw_scale(c: Canvas, y: int, h: int, tilt: float, now: float, counts: tuple[int, int] | None) -> None:
     """A balance in pixels. Left pan: charges, crimson. Right pan: what still stands, gold."""
     cx, top, foot = c.w // 2, y * 2 + 1, (y + h) * 2 - 1
-    arm = 25 if h > 7 else 14
+    pan = min(7 if h > 7 else 4, c.w // 8)
+    arm = min(25 if h > 7 else 14, c.w // 2 - pan - 1)
     angle = (0.2 if h > 7 else 0.13) * tilt + 0.008 * sin(now * 1.3)
     dim = mix(T.bg, GOLD, 0.55)
     for py in range(top, foot):
@@ -124,7 +125,6 @@ def _scale(c: Canvas, y: int, h: int, tilt: float, now: float, counts: tuple[int
     for side, color in ((-1, T.damage), (1, GOLD)):
         ax, ay = cx + side * arm * cos(angle), top + 1 + side * arm * sin(angle)
         drop = h - 4 if h > 7 else 4
-        pan = 7 if h > 7 else 4
         for k in range(drop):
             spread = k / drop * pan
             c.px(round(ax - spread), round(ay + 1 + k), dim)
@@ -162,22 +162,6 @@ def _counsel(c: Canvas, y: int, v: View, roomy: bool) -> None:
                 centre(c, x, w, row + 2 + k, line, T.text)
 
 
-def _name_plate(name: str, w: int, room: int) -> tuple[Font, tuple[str, ...]] | None:
-    """The largest lettering in which the whole name fits `w` cells and `room` rows, on one or two lines."""
-    for font in (BIG, SMALL):
-        for lines in ((name,), _halves(name)):
-            widths = [banner_width(line, font) for line in lines]
-            if lines and all(n and n <= w for n in widths) and len(lines) * (font.rows + 1) <= room:
-                return font, lines
-    return None
-
-
-def _halves(name: str) -> tuple[str, ...]:
-    words = name.split()
-    cuts = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
-    return min(cuts, key=lambda pair: max(map(len, pair)), default=())
-
-
 def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
     now = v.now
     w = c.w - 2 * _rail_width(c) - (12 if roomy else 4)
@@ -185,9 +169,9 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
     crowned = v.s.champion == concept.slot and v.s.crowned_by(now)
     dying = concept.dying(now)
     ink = GOLD if crowned else mix(T.text, T.damage_text, min(1, dying * 3))
-    plate = _name_plate(concept.codename, w, 9 if roomy else 8)
+    plate = name_plate(concept.codename, w, 9 if roomy else 8)
     if plate and dying < 1:
-        font, lines = plate
+        font, _, lines = plate
         depth = len(lines) * (font.rows + 1) * 2
         sunk = int(max(0.0, dying - 0.3) / 0.7 * depth)  # the condemned drop through the floor of the stand
         for k, line in enumerate(lines):
@@ -216,7 +200,7 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
     number = f"{concept.slot}   integrity {round(level)}"
     centre(c, x, w, y + 1, number, T.damage_text if level < 45 else T.dim)
     y += 3 if roomy else 2
-    foot = c.h - (7 if roomy else 5)
+    foot = c.h - (8 if roomy else 5)
     text = concept.reason if concept.killed and concept.killed.at <= now else concept.one_liner
     lines = wrap(text, min(w, 64), max(1, min(5, foot - y)))
     for k, line in enumerate(lines):
@@ -252,7 +236,7 @@ def _rails(c: Canvas, y: int, concept: Concept, moment, v: View, roomy: bool) ->
     w = _rail_width(c)
     m = 3 if roomy else 1
     lx, rx = m, c.w - m - w
-    foot = c.h - (7 if roomy else 6)
+    foot = c.h - (8 if roomy else 6)
     kind, thing, _ = moment or ("", None, 0)
     if kind == "hit":
         row = _rail_head(c, lx, y, w, thing.agent, "prosecuting", v, roomy, False)
@@ -388,6 +372,4 @@ def _stamp(c: Canvas, y: int, v: View, roomy: bool) -> None:
         if not 0 <= at < c.h:
             continue
         for lo, hi in ((0, c.w // 2 - opened), (c.w // 2 + opened, c.w)) if opened else ((0, c.w),):
-            a, b = row * c.w, at * c.w
-            for mine, theirs in ((c.ch, band.ch), (c.fg, band.fg), (c.bg, band.bg), (c.at, band.at)):
-                mine[b + lo : b + hi] = theirs[a + lo : a + hi]
+            c.paste(band, row, lo, hi, lo, at)
