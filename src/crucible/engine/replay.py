@@ -31,6 +31,7 @@ class ReplaySession:
         self._sleep = sleep
         self._wake = asyncio.Event()
         self._jump_target: int | None = None
+        self._ended = False
 
     @property
     def replay(self) -> ReplaySession:
@@ -44,7 +45,10 @@ class ReplaySession:
         self.speed = min(max(speed, 1.0), 10.0)
 
     def jump_to_round(self, kind: RoundKind) -> None:
-        """Going back replays from the first event, whose run_started resets the UI."""
+        """Going back replays from the first event, whose run_started resets the UI. Once the replay has
+        ended this does nothing; `run` plays it again."""
+        if self._ended:
+            return
         for index, event in enumerate(self._events):
             if event.event_type == "round_started" and event.round_kind == kind:
                 self._jump_target = index
@@ -55,6 +59,7 @@ class ReplaySession:
         """A recording cannot be steered."""
 
     async def run(self, on_event: EventCallback) -> None:
+        self._ended = False
         index = 0
         while index < len(self._events):
             await self._wait_until_due(index)
@@ -64,6 +69,9 @@ class ReplaySession:
                 self._jump_target = None
             await on_event(self._events[index])
             index += 1
+            if index == len(self._events) and self._jump_target is not None:  # asked for during the last event
+                index = 0
+        self._ended = True
 
     async def _wait_until_due(self, index: int) -> None:
         elapsed_ms = self._events[index].timestamp_ms - self._events[max(index - 1, 0)].timestamp_ms

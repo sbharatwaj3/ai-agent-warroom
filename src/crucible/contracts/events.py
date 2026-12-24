@@ -31,6 +31,9 @@ hard_steer        {id, text}
 run_error         {fatal: bool}         summary = what happened and what to do; agent if one failed
 run_completed     {export_dir, duration_ms}
 
+In the synthesis round `agent` is null on agent_stream_chunk and web_search: the writer is usually the
+champion's author, so naming it would unmask the champion early.
+
 All slots in payloads and target_slot are Greek slots ("α".."ζ"), never finalist labels.
 """
 

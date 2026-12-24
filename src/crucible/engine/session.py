@@ -36,6 +36,7 @@ from .store import RunStatus, Store
 from .stream import AgentFeed, EventStream
 
 log = logging.getLogger(__name__)
+GRACE_SECONDS = 30
 
 
 class Unplayable(Exception):
@@ -85,8 +86,16 @@ class LiveSession:
         """Play the whole tournament. A run that cannot finish ends with a fatal run_error, not an exception."""
         if self._stream:
             raise RuntimeError("This engine has already run; build a new one for another debate.")
-        self._run_id = self.store.create_run(self.brief, mock=self.mock)
         self._started_at = datetime.now().isoformat(timespec="seconds")
+        try:
+            self._run_id = self.store.create_run(self.brief, mock=self.mock)
+        except sqlite3.Error as error:
+            self._over = True
+            self._steering.close()
+            self._stream = EventStream(self.store, "", on_event)
+            summary = f"The run history cannot be written ({error}). Close other crucible windows and try again."
+            await self._stream.send_unrecorded("run_error", summary=summary, payload={"fatal": True})
+            return
         self._stream = EventStream(self.store, self._run_id, on_event)
         delivery = asyncio.ensure_future(self._stream.deliver())
         try:
@@ -136,16 +145,20 @@ class LiveSession:
         for directive in self._steering.directives:
             self._announce_directive(directive, Reach.NEXT_ROUND)
 
-    def _end(self, status: RunStatus) -> None:
-        """Close the run for steering and in the store, whatever state either is in."""
+    def _end(self, status: RunStatus) -> sqlite3.Error | None:
+        """Close the run for steering and in the store. Returns what kept the store from saving it."""
         if self._over:
-            return
+            return None
         self._over = True
         self._steering.close()
-        try:
-            self.store.finish_run(self._run_id, status, self._stream.now_ms(), self.result)
-        except sqlite3.Error as error:
-            log.warning("could not save how the run ended: %s", error)
+        for _ in range(2):
+            try:
+                self.store.finish_run(self._run_id, status, self._stream.now_ms(), self.result)
+                return None
+            except sqlite3.Error as error:
+                problem = error
+        log.warning("could not save how the run ended: %s", problem)
+        return problem
 
     # ------------------------------------------------------------ playing a round
 
@@ -170,18 +183,19 @@ class LiveSession:
         feed = AgentFeed(self._stream, agent, kind, attempt, [c.codename for c in self.concepts])
         state, status = OPENING[kind]
         feed.emit("agent_state", visual_state=state, summary=status)
+        limit = self.brief.timeout_seconds_per_turn
         try:
             prompt = ask.prompt
             for retried in (False, True):
-                answer = await self.providers[agent].invoke_structured(
-                    prompt=prompt,
-                    response_model=ask.model,
-                    web_research=self.brief.web_research and kind != RoundKind.BLIND_FINALS,
-                    effort=self.brief.effort,
-                    timeout_seconds=self.brief.timeout_seconds_per_turn,
-                    on_event=feed,
-                )
-                feed.learn(answer)
+                async with asyncio.timeout(limit + GRACE_SECONDS):  # in case a provider misses its own
+                    answer = await self.providers[agent].invoke_structured(
+                        prompt=prompt,
+                        response_model=ask.model,
+                        web_research=self.brief.web_research,
+                        effort=self.brief.effort,
+                        timeout_seconds=limit,
+                        on_event=feed,
+                    )
                 try:
                     result = ask.read(answer)
                     break
@@ -194,13 +208,14 @@ class LiveSession:
                         f"{ask.prompt}\n\nYOUR LAST ANSWER BROKE A RULE OF THIS ROUND: {problem}\n"
                         "Do the whole task again and fix exactly that."
                     )
-            feed.release()
             feed.emit("agent_state", visual_state=AgentVisualState.DONE)
             return result
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise
             reason = "its call was cancelled from outside"
+        except TimeoutError:
+            reason = f"no answer after {limit} seconds"
         except Exception as error:
             if asyncio.current_task().cancelling():  # some clients turn our cancel into an error of their own
                 raise asyncio.CancelledError from error
@@ -212,9 +227,9 @@ class LiveSession:
     def _report_failure(self, feed: AgentFeed, agent: AgentId, kind: RoundKind, reason: str) -> None:
         self._failures[agent] = reason
         if kind == RoundKind.SYNTHESIS:  # naming the writer now would name the champion's author
-            summary = "A model could not write the blueprint, so the next one takes over."
-            self._emit("run_error", summary=summary, payload={"fatal": False})
             return
+        if kind in (RoundKind.DIVERGE, RoundKind.MUTATE_OR_KILL):
+            reason = reason.splitlines()[0]  # validation errors go on to quote the answer
         if feed.is_telling(reason):
             reason = "its answer could not be used"
         title = ROUND_TITLES[kind].lower()

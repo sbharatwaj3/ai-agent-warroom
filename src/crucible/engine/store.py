@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
+import time
 from datetime import datetime
 from itertools import count
 from pathlib import Path
@@ -18,7 +20,11 @@ from .scoring import killing_attack, standing
 
 RunStatus = Literal["running", "completed", "failed", "aborted"]
 
+log = logging.getLogger(__name__)
+
 _PENDING_LIMIT = 100
+_OPEN_SECONDS = 5
+_REST_SECONDS = 2
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY, topic TEXT NOT NULL, mode TEXT NOT NULL, mock INTEGER NOT NULL,
@@ -64,14 +70,32 @@ class Store:
             path = Path(os.environ.get("CRUCIBLE_DB") or Path.home() / ".crucible" / "crucible.db")
         path.parent.mkdir(parents=True, exist_ok=True)
         self._pending: list[tuple[str, int, str]] = []
-        self._db = sqlite3.connect(path, timeout=10)
+        self._retry_at = 0.0
+        self._db = sqlite3.connect(path, timeout=_OPEN_SECONDS)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode = WAL")
+        self._enable_wal()
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.executescript(_SCHEMA)
+        # From here on this runs on the UI's event loop, and events that cannot be saved are kept and retried.
+        self._db.execute("PRAGMA busy_timeout = 250")
+
+    def _enable_wal(self) -> None:
+        """SQLite does not wait for other processes when switching a new database to WAL, so we do."""
+        deadline = time.monotonic() + _OPEN_SECONDS
+        while True:
+            try:
+                self._db.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
 
     def close(self) -> None:
-        self._flush()
+        try:
+            self._flush()
+        except sqlite3.Error as error:
+            log.warning("some events were never saved: %s", error)
         self._db.close()
 
     def create_run(self, brief: IdeationBrief, *, mock: bool) -> str:
@@ -92,10 +116,16 @@ class Store:
         raise AssertionError("unreachable")
 
     def append_event(self, run_id: str, event: ArenaEvent) -> None:
-        """Streamed text waits in memory for the next real event, so it does not cost a commit per chunk."""
+        """Streamed text waits in memory for the next real event, so it does not cost a commit per chunk.
+        Raises sqlite3.Error if saving failed; the events are kept, and tried again after a short rest."""
         self._pending.append((run_id, event.seq, event.model_dump_json()))
-        if event.event_type != "agent_stream_chunk" or len(self._pending) >= _PENDING_LIMIT:
-            self._flush()
+        due = event.event_type != "agent_stream_chunk" or len(self._pending) >= _PENDING_LIMIT
+        if due and time.monotonic() >= self._retry_at:
+            try:
+                self._flush()
+            except sqlite3.Error:
+                self._retry_at = time.monotonic() + _REST_SECONDS
+                raise
 
     def finish_run(
         self, run_id: str, status: RunStatus, duration_ms: int, result: RunResult | None = None

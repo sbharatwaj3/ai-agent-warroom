@@ -37,6 +37,31 @@ OPENING: dict[RoundKind, tuple[AgentVisualState, str]] = {
     RoundKind.SYNTHESIS: (AgentVisualState.DRAFTING, "The champion's blueprint is being written"),
 }
 
+# The states a provider may report by itself, and what each looks like to somebody watching.
+WORKING = {
+    AgentVisualState.THINKING,
+    AgentVisualState.SEARCHING_WEB,
+    AgentVisualState.DRAFTING,
+    AgentVisualState.ATTACKING,
+    AgentVisualState.DEFENDING,
+    AgentVisualState.VOTING,
+}
+_WRITING: dict[RoundKind, str] = {
+    RoundKind.DIVERGE: "Drafting two concepts",
+    RoundKind.RED_TEAM: "Writing up its attacks",
+    RoundKind.MUTATE_OR_KILL: "Burying one concept, rebuilding the other",
+    RoundKind.CROSS_EXAM: "Writing its rulings",
+    RoundKind.BLIND_FINALS: "Filling in its ballot",
+    RoundKind.SYNTHESIS: "Writing the blueprint",
+}
+
+
+def status(kind: RoundKind, state: AgentVisualState) -> str:
+    if state == AgentVisualState.THINKING:
+        return "Thinking it through"
+    return "Searching the web" if state == AgentVisualState.SEARCHING_WEB else _WRITING[kind]
+
+
 # What happens after a second illegal answer.
 HOUSE_RULING: dict[RoundKind, str] = {
     RoundKind.RED_TEAM: "so none of its attacks count",

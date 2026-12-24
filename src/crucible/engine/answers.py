@@ -7,6 +7,7 @@ import re
 from crucible.contracts import (
     AXES,
     GREEK_SLOTS,
+    AgentId,
     AttackDraft,
     ConceptPitch,
     CrossExamResponse,
@@ -72,6 +73,29 @@ def salvage_ballot(answer: FinalsVoteResponse, labels: list[str], weights: dict[
     rest = [label for label in labels if label not in legal]
     rest.sort(key=lambda label: -weighted(scores.get(label, {}), weights))
     return _ballot(answer, legal + rest, labels)
+
+
+def unmask_ballot(
+    ballot: RankedBallot, voter: AgentId, slots: dict[str, str], codenames: dict[str, str]
+) -> RankedBallot:
+    """Back to Greek slots, with codenames in the prose: finalist labels mean nothing outside the vote."""
+
+    def spoken(text: str) -> str:
+        return re.sub(
+            r"(?i)\bfinalist[\s_-]*(\d)\b", lambda m: codenames.get(f"FINALIST-{m[1]}", m[0]), text
+        )
+
+    return ballot.model_copy(
+        update={
+            "voter": voter,
+            "first_place_slot": slots[ballot.first_place_slot],
+            "second_place_slot": slots[ballot.second_place_slot],
+            "third_place_slot": slots.get(ballot.third_place_slot, ""),
+            "axis_scores": {slots[label]: card for label, card in ballot.axis_scores.items()},
+            "decisive_rationale": spoken(ballot.decisive_rationale),
+            "must_fix_before_build": spoken(ballot.must_fix_before_build),
+        }
+    )
 
 
 def weakest(concepts: list[ConceptPitch]) -> ConceptPitch:
