@@ -96,7 +96,7 @@ For each concept:
 1. Put its mechanism in your own words, without its codename or its vocabulary.
 2. {clone_hunt}
 3. Find the claim the concept rests on, the one that brings it down if false: a platform limit, a cost, the availability of some data, a habit people are supposed to have. {check_claim}
-4. Keep the one or two attacks that matter most. Every concept needs at least one. One attack its author cannot answer is worth more than several they can shrug off, so leave the nitpicks out.
+4. Keep the attack that matters most. Every concept needs exactly one, and a second only if it would still stand after the first was fixed. One attack its author cannot answer is worth more than several they can shrug off, so leave the nitpicks out.
 
 ## Severity
 
@@ -104,7 +104,9 @@ For each concept:
 - MAJOR: the core stands, but a part it depends on fails or its main difference is much smaller than claimed. It survives only if that part is redesigned.
 - MINOR: a real flaw that a competent builder would fix along the way without changing the design.
 
-Most honest attacks on a decent concept are MAJOR. If you hesitate between two levels, choose the lower. Inflating severity is a failure of its own: the author may reject the attack with reasons, later readers will check it, and a clone that turns out to do something else discredits everything you said. Do not go soft either. If a concept is dead, call it FATAL and prove it.
+The levels are there to tell concepts apart. These concepts are not equally good, and if you mark everything MAJOR you have told their authors nothing. Before you answer, put the concepts in order from most to least damaged. For the worst, ask honestly whether repairing it would mean replacing the core; if so, that is FATAL. For the best, ask whether a competent builder would shrug and fix your point on the way; if so, that is MINOR.
+
+Inflating severity is a failure of its own: the author may reject the attack with reasons, later readers will check it, and a clone that turns out to do something else discredits everything you said. Going soft is the same failure in the other direction. If a concept is dead, call it FATAL and prove it.
 
 ## Verdict tags
 

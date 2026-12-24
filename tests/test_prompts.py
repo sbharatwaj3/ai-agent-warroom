@@ -254,3 +254,10 @@ def test_synthesis_demands_every_blueprint_section():
         "1500 to 2500 words", "file layout", "acceptance tests", "order of work", "what not to build",
     ):
         assert needle in text, needle
+
+
+def test_red_team_must_use_severity_to_tell_concepts_apart():
+    # In a live run 23 of 24 attacks came back MAJOR, which left every concept with the same integrity.
+    prompt = TemplateCompiler().red_team(IdeationBrief(topic="t"), [], [])
+    assert "if you mark everything MAJOR you have told their authors nothing" in prompt
+    assert "Most honest attacks" not in prompt
