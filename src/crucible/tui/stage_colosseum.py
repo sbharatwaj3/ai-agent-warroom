@@ -89,7 +89,10 @@ def draw(c: Canvas, v: View) -> None:
         _pit(c, p, v)
         _knockout(c, p, v)
     _fanfare(c, p, v)
-    draw_directives(c, p.m, c.h - 1, c.w - 2 * p.m, v, T)
+    rules = 0 if p.roomy else 46  # the narrow cabinet lights its rules on the bottom rail
+    draw_directives(c, p.m, c.h - 1, c.w - 2 * p.m - rules, v, T)
+    if rules:
+        centred(c, c.h - 1, T.bg, lambda s: draw_chips(s, 0, 0, rules, v, T), flush_right=c.w - p.m)
 
 
 def _tilt(v: View) -> float:

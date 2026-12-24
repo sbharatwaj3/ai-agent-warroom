@@ -374,8 +374,6 @@ def test_each_stage_answers_who_is_doing_what_and_why(mode):
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("size", [(100, 28), (160, 42)])
 def test_a_fired_rule_is_lit_then_cools(mode, size):
-    if mode is ArenaMode.COLOSSEUM and size[0] == 100:
-        pytest.skip("the cabinet has no room for rules at 100 columns")
     s = play(script(mode), is_type("rule_triggered"))
     at = s.rules[RuleCode.BLIND_ORIGIN].at
 
