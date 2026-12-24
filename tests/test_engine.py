@@ -752,7 +752,8 @@ class StubProvider:
                 await asyncio.Event().wait()
             finally:
                 self.cancelled += 1
-                await on_event(self._event("agent_state", visual_state=AgentVisualState.ERROR))
+                await on_event(self._event("agent_state", visual_state=AgentVisualState.THINKING))
+                await on_event(self._event("agent_stream_chunk", detail="dying words"))
         scripted = self.script.get(kind, getattr(self, f"_{kind.value}"))
         if isinstance(scripted, BaseException):
             raise scripted
@@ -1051,14 +1052,16 @@ async def test_nothing_before_the_unmask_reveals_an_author(arena):
 
 
 async def test_slot_order_and_labels_do_not_track_authors(arena):
-    orders, champions = set(), set()
+    orders, champions, reshuffled = set(), set(), 0
     for seed in range(12):
         a = await arena(seed=seed).run()
         orders.add(tuple(a.authors[e.target_slot] for e in a.of("pitch_submitted")))
         labels = a.of("finalists_masked")[0].payload["labels"]
         champions.add(next(a.authors[slot] for slot, label in labels.items() if label == F1))
+        reshuffled += list(labels) != sorted(labels)
         fates = [e.event_type for e in a.of("concept_killed", "concept_mutated")]
         assert fates == ["concept_killed"] * 3 + ["concept_mutated"] * 3  # never paired by author
+    assert reshuffled > 4  # labels do not just repeat the slot order
     assert len(orders) > 6 and champions == set(AgentId)
 
 
@@ -1072,17 +1075,22 @@ async def test_the_compiler_never_receives_an_identity(arena):
     assert [c.finalist_label for c in finals["concepts"]] == [F1, F2, F3]
     assert {c.slot_id for c in finals["concepts"]} == {F1, F2, F3}  # no Greek slot to recognise
     assert {x.target_slot for x in finals["attacks"]} == {F1, F2, F3}
+    synthesis = next(c for c in a.compiler.calls if c["kind"] == RoundKind.SYNTHESIS)  # Greek slots only
+    named = synthesis["concepts"] + synthesis["runners_up"]
+    assert {c.slot_id for c in named} == set(scoring.ranking(synthesis["ballots"][0]))
+    assert all(c.finalist_label is None for c in named)
 
 
 async def test_attack_order_shown_to_an_author_does_not_group_attackers(arena):
-    seen = set()
+    seen, numbering = set(), set()
     for seed in range(8):
         a = await arena(seed=seed).run()
         by_id = {x.attack_id: x.attacker for x in a.engine.result.attacks}
         ids = [i for i, _ in find_attack_markers(a.providers[CLAUDE].prompts[RoundKind.MUTATE_OR_KILL][0])]
         seen.add(tuple(by_id[i] for i in ids))
         assert len(ids) == 4
-    assert len(seen) > 2
+        numbering.add(tuple(by_id[f"A{n}"] for n in range(1, 13)))
+    assert len(seen) > 2 and len(numbering) > 6
 
 
 async def test_streamed_text_never_quotes_a_codename_or_slot_in_rounds_1_and_3(arena):
@@ -1285,7 +1293,8 @@ async def test_hard_steer_cancels_and_restarts_the_round(arena):
     assert (first.payload["restart"], second.payload["restart"]) == (False, True)
     assert first.seq < steer.seq < second.seq
     between = [e for e in a.events if steer.seq < e.seq < second.seq]
-    assert {e.event_type for e in between} <= {"rule_triggered"}  # the cancelled stubs' ERROR is not shown
+    assert {e.event_type for e in between} <= {"rule_triggered"}  # nothing the cancelled stubs still say
+    assert not a.of("agent_stream_chunk", detail="dying words")
     assert len(a.of("attack_beam")) == 12
     for provider in a.providers.values():
         old, new = provider.prompts[RoundKind.RED_TEAM]
@@ -1473,27 +1482,35 @@ async def test_cancelling_the_run_cleans_up_and_marks_it_aborted(arena, store):
     await a.engine.inject_directive("hello?", hard_steer=True)  # harmless
 
 
-async def test_quitting_while_a_hard_steer_is_cancelling_still_waits_for_the_providers(arena, store):
-    a = arena(claude={"block": {RoundKind.DIVERGE: 1}})
-    cleaning, finish = asyncio.Event(), asyncio.Event()
-    provider = a.providers[CLAUDE]
+@pytest.mark.parametrize("kind", [RoundKind.DIVERGE, RoundKind.SYNTHESIS])
+async def test_quitting_while_a_hard_steer_is_cancelling_still_waits_for_the_providers(arena, store, kind):
+    a = arena()
+    blocked, cleaning, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
     interrupted = []
 
-    async def slow_to_die(**kwargs):
-        try:
-            provider.blocked.set()
-            await asyncio.Event().wait()
-        finally:
-            cleaning.set()
-            try:
-                await finish.wait()
-            except asyncio.CancelledError:
-                interrupted.append(True)
-                raise
+    def slow_to_die(provider):
+        real = provider.invoke_structured
 
-    provider.invoke_structured = slow_to_die
+        async def invoke(**kwargs):
+            if kwargs["response_model"] is not MODEL_OF[kind]:
+                return await real(**kwargs)
+            try:
+                blocked.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                try:
+                    await finish.wait()
+                except asyncio.CancelledError:
+                    interrupted.append(True)
+                    raise
+
+        provider.invoke_structured = invoke
+
+    for provider in a.providers.values():
+        slow_to_die(provider)
     run = a.start()
-    await provider.blocked.wait()
+    await blocked.wait()
     await a.engine.inject_directive("turn", hard_steer=True)
     await cleaning.wait()
     run.cancel()
