@@ -53,6 +53,35 @@ class RunResult(BaseModel):
         return self.concept(self.blueprint.champion_slot)
 
 
+def blueprint_from_pitch(
+    champion: ConceptPitch, brief: IdeationBrief, directives: list[UserDirective], attacks: list[AttackRecord]
+) -> dict:
+    """The written part of a ChampionBlueprint, for when no model could write one."""
+    on_champion = [a for a in attacks if a.target_slot == champion.slot_id]
+    rules = [_line(text) for text in (*brief.constraints, *(d.text for d in directives))]
+    objections = [_line(a.killing_argument) for a in on_champion]
+    prompt = [
+        f"Build {champion.codename}: {champion.one_liner}",
+        f"The moment to make real: {champion.demo_moment}",
+        f"Technical core: {champion.hard_technical_spine}",
+        f"Why people come back: {champion.day_30_retention_hook}",
+    ]
+    prompt += ["Hard constraints:", _bullets(rules)] if rules else []
+    prompt += ["Critics raised these objections. Design against them:", _bullets(objections)] if objections else []
+    cited = champion.cited_existing_tools + [url for a in on_champion for url in a.evidence_urls]
+    return {
+        "tagline": champion.one_liner,
+        "executive_pitch": champion.demo_moment,
+        "why_it_won": f"{champion.novelty_bet}\n\n{champion.why_existing_tools_fail}",
+        "architecture_markdown": (
+            f"{champion.hard_technical_spine}\n\n**Why people come back.** {champion.day_30_retention_hook}"
+        ),
+        "build_prompt_markdown": "\n\n".join(prompt),
+        "sources": list(dict.fromkeys(cited)),
+        "directives_honored": [],
+    }
+
+
 def slugify(topic: str) -> str:
     ascii_text = unicodedata.normalize("NFKD", topic).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", ascii_text)[:48].strip("-") or "untitled"
@@ -167,7 +196,7 @@ def _graveyard(result: RunResult) -> str:
             parts += [_bullets(killer.evidence_urls)] if killer.evidence_urls else []
         else:
             parts.append("**Nobody landed a blow.** Its own author let it go.")
-        parts.append(f"**Why its author buried it.** {concept.killed_reason or 'No reason given.'}")
+        parts.append(f"**Why it was buried.** {concept.killed_reason or 'No reason given.'}")
         others = [a for a in result.attacks if a.target_slot == concept.slot_id and a is not killer]
         if others:
             hits = [f"{_name(a.attacker)} ({_verdict(a)}): {_line(a.killing_argument)}" for a in others]

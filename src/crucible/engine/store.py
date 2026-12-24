@@ -183,6 +183,6 @@ def export_run(store: Store, run_id: str, folder: Path | None = None) -> Path:
     if result is None:
         status = next((r.status for r in store.list_runs() if r.run_id == run_id), "unknown")
         raise LookupError(f"Run {run_id} is {status}, so it has no champion to export.")
-    folder = folder or Path(result.export_dir)
+    folder = folder or Path(result.export_dir or f"crucible_runs/{run_id}")
     write_files(result, store.load_events(run_id), folder)
     return folder

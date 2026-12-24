@@ -9,10 +9,12 @@ from crucible.contracts import (
     GREEK_SLOTS,
     AttackDraft,
     ConceptPitch,
+    CrossExamResponse,
     FinalsVoteResponse,
     MutateKillResponse,
     RankedBallot,
     RedTeamResponse,
+    RulingDraft,
 )
 
 from .scoring import weighted
@@ -46,6 +48,14 @@ def read_verdict(answer: MutateKillResponse, own: set[str], must_kill: str | Non
     if must_kill and killed != must_kill:
         raise RuleBreak(f"{must_kill} has no integrity left, so killed_slot must be {must_kill}.")
     return answer.model_copy(update={"killed_slot": killed, "survivor_slot": survivor})
+
+
+def read_rulings(answer: CrossExamResponse, attack_ids: set[str]) -> list[RulingDraft]:
+    kept = [r.model_copy(update={"attack_id": r.attack_id.strip().upper()}) for r in answer.rulings]
+    kept = list({r.attack_id: r for r in kept if r.attack_id in attack_ids}.values())
+    if not kept:
+        raise RuleBreak(f"No ruling named an attack you were given. Rule on each of {_listed(attack_ids)}.")
+    return kept
 
 
 def read_ballot(answer: FinalsVoteResponse, labels: list[str]) -> RankedBallot:
