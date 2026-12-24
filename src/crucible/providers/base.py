@@ -173,10 +173,12 @@ async def _spawn(cmd: list[str], **options: Any) -> tuple[asyncio.subprocess.Pro
     try:
         proc = await asyncio.shield(creation)
     except asyncio.CancelledError:
-        # Let creation finish so there is something to kill.
+        # Let creation finish so there is something to kill. On Windows it is still suspended and must stay so:
+        # resumed even for an instant, a launcher can spawn a child that gets away.
         with contextlib.suppress(OSError):
             proc = await creation
-            _attach(proc)()
+            if os.name != "nt":
+                _attach(proc)()
             await _close(proc)
         raise
     except OSError as e:

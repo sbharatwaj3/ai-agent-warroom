@@ -790,6 +790,9 @@ async def test_cancel_during_process_creation_leaves_nothing(tmp_path, monkeypat
         return proc
 
     monkeypatch.setattr(base.asyncio, "create_subprocess_exec", slow_create)
+    # Resuming it, even just to kill it, gives a launcher time to spawn a child that gets away.
+    if os.name == "nt":
+        monkeypatch.setattr(base, "_attach", lambda proc: pytest.fail("a cancelled process was resumed"))
     task = asyncio.create_task(run_py("import time; time.sleep(60)", tmp_path))
     await wait_until(lambda: pids)
     task.cancel()
