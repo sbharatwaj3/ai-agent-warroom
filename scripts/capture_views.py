@@ -37,10 +37,12 @@ COMMON = {
     "2_beam": ("attack_beam", 4, 0.35, []),
     "3_impact": ("attack_beam", 4, 0.9, []),
     "4_kill": ("concept_killed", 1, 0.9, []),
+    "4a_rebuilt": ("concept_mutated", 0, 1.2, []),
     "5_champion": ("champion_crowned", 0, 2.5, []),
     "6_unmask_pour": ("champion_unmasked", 0, 1.2, []),
-    "7_unmask_credits": ("champion_unmasked", 0, 5.5, []),
-    "8_blueprint": ("champion_unmasked", 0, 6.0, ["space"]),
+    "7_unmask_author": ("champion_unmasked", 0, 7.5, []),
+    "7b_unmask_critic": ("champion_unmasked", 0, 14.0, []),
+    "8_blueprint": ("champion_unmasked", 0, 6.0, ["space", "space"]),
 }
 MOMENTS = {mode: dict(COMMON) for mode in ArenaMode}
 MOMENTS[ArenaMode.TRIBUNAL] |= {

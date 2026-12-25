@@ -20,8 +20,7 @@ crucible run
 `crucible run` with no topic opens a brief builder. To skip it:
 
 ```
-crucible run "Something that helps a solo developer pick a side project back up after months away" ^
-  --constraint "One person can build it in four weeks" --kill "Another notes app" --mode tribunal
+crucible run "Something that helps me pick up old side projects" --constraint "Buildable in four weeks" --kill "Notes apps" --mode tribunal
 ```
 
 To see it without using any model quota, add `--mock`: a scripted demo of about a minute, always marked as one.
