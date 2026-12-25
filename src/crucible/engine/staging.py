@@ -6,23 +6,23 @@ from crucible.contracts import AgentVisualState, RoundKind, RuleCode
 
 RULES: dict[RoundKind, list[tuple[RuleCode, str]]] = {
     RoundKind.DIVERGE: [
-        (RuleCode.BLIND_ORIGIN, "Blind to each other"),
-        (RuleCode.LIVE_WEB_SCOUT, "Live web research"),
+        (RuleCode.BLIND_ORIGIN, "Cannot see each other"),
+        (RuleCode.LIVE_WEB_SCOUT, "Searching the web"),
     ],
     RoundKind.RED_TEAM: [
         (RuleCode.BLIND_MASK, "Authors hidden"),
-        (RuleCode.CLONE_HUNT, "Clone hunt"),
-        (RuleCode.CITATION_REQUIRED, "Prove it or drop it"),
+        (RuleCode.CLONE_HUNT, "Looking for copies"),
+        (RuleCode.CITATION_REQUIRED, "Proof needed"),
     ],
     RoundKind.MUTATE_OR_KILL: [
-        (RuleCode.FORCED_KILL, "One of each pair dies"),
-        (RuleCode.NO_FEATURE_BOLT_ON, "No bolted-on features"),
+        (RuleCode.FORCED_KILL, "One of two has to go"),
+        (RuleCode.NO_FEATURE_BOLT_ON, "No added extras"),
     ],
-    RoundKind.CROSS_EXAM: [(RuleCode.CROSS_EXAMINATION, "Attacks get tested")],
+    RoundKind.CROSS_EXAM: [(RuleCode.CROSS_EXAMINATION, "Attacks are checked")],
     RoundKind.BLIND_FINALS: [
-        (RuleCode.BLIND_MASK, "Labels reshuffled"),
+        (RuleCode.BLIND_MASK, "Authors still hidden"),
         (RuleCode.NO_TIE_RANKING, "No ties"),
-        (RuleCode.ANTI_INFLATION, "No inflated scores"),
+        (RuleCode.ANTI_INFLATION, "Strict scores"),
     ],
     RoundKind.SYNTHESIS: [(RuleCode.FINAL_SYNTHESIS, "One blueprint")],
 }

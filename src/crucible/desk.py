@@ -11,7 +11,7 @@ from .engine.replay import ReplaySession
 from .engine.store import RunSummary, Store
 from .prompts import TemplateCompiler
 from .providers.catalog import ModelOption, models
-from .providers.registry import PROVIDERS, Pick, build_providers, installed, run_doctor
+from .providers.registry import PROVIDERS, Pick, build_providers, installed, resolve, run_doctor
 from .settings import Settings
 
 
@@ -42,7 +42,7 @@ class Desk:
         return TemplateCompiler().diverge(brief, [])
 
     def start(self, brief: IdeationBrief, picks: Sequence[Pick]) -> RunSession:
-        return runtime.build_session(brief, picks=picks)
+        return runtime.build_session(brief, picks=resolve(picks))  # somebody may be faster than the model lists
 
     def demo(self, mode: ArenaMode, gate: asyncio.Event) -> RunSession:
         return runtime.build_session(runtime.demo_brief(mode), mock=True, gate=gate)

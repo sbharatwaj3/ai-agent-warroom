@@ -88,7 +88,7 @@ RevealScreen.settled #reading { display: block; }
 
 /* Asking */
 AskScreen #keys, HomeScreen #keys, GuideScreen #keys, PastScreen #keys, ModelsScreen #keys, HelpScreen #keys { padding: 0 4 !important; text-align: left; }
-AskScreen.-wide #keys, AskScreen.-wide #go { padding: 0 20 !important; }
+AskScreen.-wide #keys, AskScreen.-wide #go, HomeScreen.-wide #keys { padding: 0 20 !important; }
 #trail { height: 3; }
 #steps { height: 1fr; }
 .step { padding: 0 4; height: 1fr; scrollbar-size-vertical: 1; }

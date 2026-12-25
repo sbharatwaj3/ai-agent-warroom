@@ -7,7 +7,7 @@ from math import cos, sin
 from crucible.contracts import ArenaMode
 
 from .arena_canvas import BOLD, STRIKE, Canvas, faded, legible, mix
-from .colosseum_end import MARGIN, draw_glory, draw_pit
+from .colosseum_end import MARGIN, draw_glory, draw_pit, lanes
 from .icons import WIDTH, draw_emblem
 from .lettering import BIG, SMALL, banner_width, draw_banner
 from .state import DRAIN, TRAVEL, Concept, Hit, ease
@@ -44,7 +44,7 @@ def moving(v: View) -> bool:
 class Plan:
     """Where things stand for one screen size. Rows are cells unless the name says px."""
 
-    def __init__(self, c: Canvas, late: float = 0.0):
+    def __init__(self, c: Canvas, late: float = 0.0, seats: int = 6):
         """`late` 0..1: once the final three are seated the view tilts up and the floor leaves the screen."""
         self.roomy = c.w >= 130 and c.h >= 36
         self.m = MARGIN
@@ -55,8 +55,10 @@ class Plan:
         away = round(late * self.card_h)
         self.cards = self.moment - self.card_h - (1 if self.roomy else 0) + away
         self.crown = self.corner + (4 if self.roomy else 2)
-        self.lane = (c.w - 2 * self.m + 1) // 6
-        self.left = (c.w + 1 - 6 * self.lane) // 2  # what does not divide by six goes to the margins
+        self.slots = "αβγδεζ"[:seats]
+        self.finals = range(seats // 2)
+        self.lane = (c.w - 2 * self.m + 1) // seats
+        self.left = (c.w + 1 - seats * self.lane) // 2  # what does not divide evenly goes to the margins
         self.semi_w = 2 * self.lane - (6 if self.roomy else 2)
         self.low = self.cards - 2  # the trunk above the fighters
         self.semi_h = (5 if self.roomy else 3) + round(late * 4)
@@ -69,7 +71,7 @@ class Plan:
         return self.left + "αβγδεζ".index(slot) * self.lane + self.lane // 2
 
     def semi(self, j: int) -> int:
-        return self.cx + (j - 1) * 2 * self.lane
+        return self.cx + (2 * j - self.finals[-1]) * self.lane
 
 
 def draw(c: Canvas, v: View) -> None:
@@ -77,7 +79,7 @@ def draw(c: Canvas, v: View) -> None:
     if v.s.crowned_by(v.now) and v.now >= v.s.crowned.at + CLIMB:
         draw_glory(c, v, v.now - v.s.crowned.at - CLIMB)
         return
-    p = Plan(c, _tilt(v))
+    p = Plan(c, _tilt(v), lanes(v))
     _marquee(c, p, v)
     fighters = v.s.visible(v.now)
     if not fighters:
@@ -175,9 +177,9 @@ def _training(c: Canvas, p: Plan, v: View) -> None:
             for k, line in enumerate(tail(detail, room, rows)):
                 c.text(tx, y + 2 + k, line, T.text)
     top = p.cards + (1 if p.roomy else 2)
-    _run(c, [(p.fighter("α"), (top - 2) * 2), (p.fighter("ζ"), (top - 2) * 2)], T.line)
+    _run(c, [(p.fighter("α"), (top - 2) * 2), (p.fighter(p.slots[-1]), (top - 2) * 2)], T.line)
     height = c.h - top - 3
-    for i, slot in enumerate("αβγδεζ"):
+    for i, slot in enumerate(p.slots):
         x = p.fighter(slot)
         _run(c, [(x, (top - 2) * 2), (x, top * 2)], T.line)
         c.fill(x - p.lane // 2, top, p.lane - 1, height, T.raised)
@@ -208,7 +210,7 @@ def _survivors(v: View) -> list[Concept]:
     """Fighters whose place in the final three has been shown."""
     late = v.s.round_index >= 4
     alive = [k for k in v.s.visible(v.now) if k.alive]
-    if len(alive) > 3 and not late:
+    if len(alive) > lanes(v) // 2 and not late:
         return []
     return alive
 
@@ -223,12 +225,12 @@ def _advanced(concept: Concept, v: View) -> float:
 def _tree(c: Canvas, p: Plan, v: View) -> None:
     low, high = p.low * 2, p.high * 2
     foot, crown = p.cards * 2 - 2, (p.crown + (4 if p.roomy else 1)) * 2
-    for slot in "αβγδεζ":
+    for slot in p.slots:
         _run(c, [(p.fighter(slot), foot), (p.fighter(slot), low)], T.line)
-    _run(c, [(p.fighter("α"), low), (p.fighter("ζ"), low)], T.line)
-    for j in range(3):
+    _run(c, [(p.fighter(p.slots[0]), low), (p.fighter(p.slots[-1]), low)], T.line)
+    for j in p.finals:
         _run(c, [(p.semi(j), low), (p.semi(j), high)], T.line)
-    _run(c, [(p.semi(0), high), (p.semi(2), high)], T.line)
+    _run(c, [(p.semi(0), high), (p.semi(p.finals[-1]), high)], T.line)
     _run(c, [(p.cx, high), (p.cx, crown)], T.line)
     for j, concept in enumerate(_survivors(v)[:3]):
         x, seat = p.fighter(concept.slot), p.semi(j)

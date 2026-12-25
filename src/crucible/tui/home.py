@@ -41,7 +41,7 @@ class HomeView(CanvasView, can_focus=True):
         t = THEMES[self.app.mode]
         c.clear(t.bg)
         roomy = c.w >= 130 and c.h >= 36
-        m = max(3, (c.w - 100) // 2)
+        m = 20 if c.w >= 130 else 4
         y = 2 if roomy else 1
         draw_wordmark(c, m, y, self.app.mode, self.app.now)
         y += 6 if roomy else 5
@@ -63,6 +63,7 @@ class HomeView(CanvasView, can_focus=True):
                 c.fill(m - 2, row, min(100, c.w - 2 * m) + 2, step if roomy else 1, t.raised)
                 for k in range(step if roomy else 1):
                     c.text(m - 2, row + k, "┃", t.accent)
+            row += 1 if roomy else 0
             c.text(m, row, key, t.accent, attr=BOLD)
             c.text(m + 3, row, title, t.accent if here else t.text, attr=BOLD)
             c.text(m + 22, row, fit(note, c.w - m - 23), t.text if here else t.dim)

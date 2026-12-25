@@ -69,12 +69,6 @@ def _header(c: Canvas, m: int, v: View, roomy: bool) -> int:
     """Name, topic, round and clock; at 100 columns the topic gets a row of its own. Returns the next row."""
     s, y = v.s, 1 if roomy else 0
     x = right(c, c.w - m, y, v.clock, T.text) - 3
-    for i in range(5, 0, -1):
-        x -= 3
-        c.text(x, y, "━━", T.accent if i <= s.round_index else T.line)
-    x = right(c, x - 1, y, s.round_title, T.text, attr=BOLD) - 3
-    if s.round_index and roomy:
-        x = right(c, x + 1, y, f"round {s.round_index} of 5", T.dim) - 2
     if words := flags(v):
         x = right(c, x, y, words, T.accent) - 2
     start = c.text(m, y, "crucible", T.accent, attr=BOLD) + 2
@@ -96,18 +90,19 @@ def _side(c: Canvas) -> int:
     return min(50, max(32, int(c.w * 0.285)))
 
 
-def _lanes(c: Canvas, m: int, side: int) -> list[tuple[int, int]]:
-    """(x, width) of the three columns: the outer two stand exactly over the cards."""
+def _lanes(c: Canvas, m: int, side: int, agents: int) -> list[tuple[int, int]]:
+    """(x, width) of each model's column: the outer two stand exactly over the cards."""
     inner = c.w - 2 * (m + side)
     inset = 6 if inner > 50 else 2
-    return [(m, side), (m + side + inset, inner - inset - 2), (c.w - m - side, side)]
+    out = [(m, side), (m + side + inset, inner - inset - 2), (c.w - m - side, side)]
+    return [out[0], out[2]] if agents == 2 else out
 
 
 def _pods(c: Canvas, m: int, y: int, v: View, roomy: bool) -> list[tuple[int, int]]:
     """Three seats across the top. Returns the pixel each one's beam leaves from."""
     ports = []
     side = _side(c)
-    lanes = _lanes(c, m, side)
+    lanes = _lanes(c, m, side, len(v.s.agents))
     size, rows = WIDTH[roomy], 5 if roomy else 3
     for agent, (x, w) in zip(v.s.agents.values(), lanes, strict=False):
         draw_emblem(c, x, y, agent.id, mood(agent, v), T, v.now, big=roomy)
@@ -133,7 +128,7 @@ def _scouting(c: Canvas, m: int, y: int, h: int, v: View, ports) -> None:
     """Round one: what each model finds is ore, sinking into one wide pool."""
     lanes = min(6, h // 3)
     draw_melt(c, m, y + lanes - 1, c.w - 2 * m, h - lanes + 1, v.now, T.bg, _burners(v))
-    for agent, (x, w) in zip(v.s.agents.values(), _lanes(c, m, _side(c)), strict=False):
+    for agent, (x, w) in zip(v.s.agents.values(), _lanes(c, m, _side(c), len(v.s.agents)), strict=False):
         found = [q for q in reversed(v.s.searches) if q.agent is agent.id][1 if agent.kind == "search" else 0 :]
         inset = WIDTH[c.w >= 130] + 2
         for k, search in enumerate(found[:lanes]):

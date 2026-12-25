@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import re
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 from crucible.contracts import ArenaEvent, ArenaMode, RoundKind
+from crucible.desk import Desk
 from crucible.engine.tournament import CrucibleEngine
 from crucible.prompts import TemplateCompiler
 from crucible.providers.registry import build_providers, parse_picks
@@ -33,7 +35,10 @@ PACE = {
 }  # fmt: skip
 # name -> (event type, which one, seconds after it, keys to press first)
 COMMON = {
+    "0a_prompt_sent": ("round_started", 0, 1.0, []),
+    "0b_prompt_read": ("brief_read", 0, 5.0, []),
     "1_research": ("web_search", 8, 0.3, []),
+    "1b_card": ("round_started", 1, 2.0, []),
     "2_beam": ("attack_beam", 4, 0.35, []),
     "3_impact": ("attack_beam", 4, 0.9, []),
     "4_kill": ("concept_killed", 1, 0.9, []),
@@ -50,7 +55,19 @@ MOMENTS[ArenaMode.TRIBUNAL] |= {
     "4c_stamp": ("tribunal_ruling", 1, 2.0, []),
 }
 MOMENTS[ArenaMode.WARROOM] |= {
-    "0_builder": ("", 0, 2.0, []),
+    "home": ("", 0, 2.0, []),
+    "guide1": ("", 0, 4.0, ["w"]),
+    "guide2": ("", 0, 2.0, ["w", "enter"]),
+    "guide3": ("", 0, 2.0, ["w", *["enter"] * 2]),
+    "guide4": ("", 0, 2.0, ["w", *["enter"] * 3]),
+    "guide5": ("", 0, 2.0, ["w", *["enter"] * 4]),
+    "ask1": ("", 0, 2.0, ["a"]),
+    "ask2": ("", 0, 2.0, ["a", "x", "enter"]),
+    "ask2_solo": ("", 0, 2.0, ["a", "x", "enter", "space", "right", "right", "space"]),
+    "ask3": ("", 0, 2.0, ["a", "x", *["enter"] * 2]),
+    "ask4": ("", 0, 2.0, ["a", "x", *["enter"] * 3]),
+    "models": ("", 0, 2.0, ["m"]),
+    "help": ("attack_beam", 4, 0.9, ["question_mark"]),
     "4d_graveyard": ("concept_killed", 2, 3.0, ["g"]),
     "4e_transcript": ("concept_killed", 2, 3.0, ["t"]),
     "4f_typing": ("attack_beam", 6, 1.0, ["slash", *"!no cloud"]),
@@ -107,10 +124,10 @@ async def capture(
     clock = Clock()
     if kind:
         app = WarRoomApp(Waiting(mode), clock=clock)
-        moment = [e for e in events if e.event_type == kind][nth]
+        moment = [e for e in events if e.event_type == kind][: nth + 1][-1]  # a small table has fewer of them
         shown = events[: events.index(moment) + 1]
     else:
-        app, shown = WarRoomApp(launch=lambda _: Waiting(mode), mode=mode, clock=clock), []
+        app, shown = WarRoomApp(desk=Desk(), mode=mode, clock=clock), []
     async with app.run_test(size=size) as pilot:
         await pilot.pause()
         for event in shown:
@@ -122,8 +139,15 @@ async def capture(
             clock.t = min(clock.t + 1 / 15, start + after)
             app.tick()
         await pilot.pause()
+        if kind and after < 9 and "card" not in name and "prompt" not in name:
+            app.explain = False  # a card would cover the moment
         for key in keys:
-            await pilot.press(key)
+            await pilot.press("space" if key == " " else key)
+            await pilot.pause()
+        if not kind:
+            await asyncio.sleep(2.5)  # one CLI takes a moment to list its models
+            clock.t += after
+            app.tick()
         clock.t += 1 / 15
         app.tick()
         await pilot.pause(0.1)
@@ -133,6 +157,7 @@ async def capture(
 
 
 def _capture(job: tuple) -> Path:
+    os.environ["CRUCIBLE_DB"] = str(Path(tempfile.mkdtemp()) / "views.db")  # nobody's real settings
     return asyncio.run(capture(*job))
 
 

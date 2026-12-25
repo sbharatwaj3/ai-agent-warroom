@@ -27,6 +27,11 @@ MARGIN = 2  # leaves a width that six even lanes fill at both 100 and 160 column
 PARTY = 2.6  # seconds of confetti
 
 
+def lanes(v: View) -> int:
+    """One per idea: six for a full table, four for a duel."""
+    return max(4, min(6, 2 * len(v.s.agents)))
+
+
 def draw_pit(c: Canvas, y: int, rows: int, left: int, lane: int, v: View) -> None:
     """The fallen lie where they fell, with the reason."""
     c.fill(0, y, c.w, rows, PIT)
@@ -38,7 +43,7 @@ def draw_pit(c: Canvas, y: int, rows: int, left: int, lane: int, v: View) -> Non
             continue
         seat = "αβγδεζ".index(concept.slot)
         after = ("αβγδεζ".index(k.slot) for k in v.s.graveyard() if k.fallen(v.now))
-        x, w = left + seat * lane + 1, (min((i for i in after if i > seat), default=6) - seat) * lane - 2
+        x, w = left + seat * lane + 1, (min((i for i in after if i > seat), default=lanes(v)) - seat) * lane - 2
         c.text(x, y + 1, fit(f"{concept.slot} {concept.codename}", w), T.dim, attr=STRIKE)
         for k, line in enumerate(wrap(concept.reason, w, rows - 2)):
             c.text(x, y + 2 + k, line, faded(T.dim, PIT, 0.35))
@@ -56,8 +61,8 @@ def draw_glory(c: Canvas, v: View, age: float) -> None:
         _plate(c, y, champion.codename, age, roomy)  # the paper falls behind it
     row = _finalists(c, m, bottom, v, roomy)
     pit = c.h - (6 if roomy else 4)
-    lane = (c.w - 2 * m + 1) // 6
-    draw_pit(c, pit, 4 if roomy else 3, (c.w + 1 - 6 * lane) // 2, lane, v)
+    lane = (c.w - 2 * m + 1) // lanes(v)
+    draw_pit(c, pit, 4 if roomy else 3, (c.w + 1 - lanes(v) * lane) // 2, lane, v)
     side = 50 if roomy else 34
     foot = pit - 1
     last = row
@@ -118,7 +123,7 @@ def _plate(c: Canvas, y: int, name: str, age: float, roomy: bool) -> int:
 def _finalists(c: Canvas, m: int, y: int, v: View, roomy: bool) -> int:
     """The final three on two rows, the winner's line still lit. Returns the first free row."""
     three = [k for k in v.s.visible(v.now) if k.alive][:3]
-    w = (c.w - 2 * m) // 3
+    w = (c.w - 2 * m) // max(1, len(three))
     trunk = y * 2 + (3 if roomy else 1)
     centres = [m + j * w + w // 2 for j in range(len(three))]
     for x in range(centres[0] - 1, centres[-1] + 1):

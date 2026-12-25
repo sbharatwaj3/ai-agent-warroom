@@ -85,22 +85,9 @@ def _header(c: Canvas, y: int, v: View, roomy: bool) -> None:
     left = c.text(m, y, "crucible", GOLD, attr=BOLD) + 2
     c.text(left, y, flags(v), GOLD)
     right(c, c.w - m, y, v.clock, T.text)
-    session = f"round {s.round_index} of 5   {s.round_title}" if s.round_index else ""
     ink, room = (T.text, c.w - 2 * max(24, left + 14)) if roomy else (T.dim, c.w - 2)
     centre(c, 0, c.w, y + (0 if roomy else 1), fit(s.topic, room), ink)
-    centre(c, 0, c.w, y + (1 if roomy else 0), session, T.dim if roomy else T.text)
-    centred(c, y + 2, T.bg, lambda s: draw_chips(s, 0, 0, c.w - 8, _this_round(v), T))
-
-
-def _this_round(v: View) -> View:
-    """Only the rules of the round in session: a court reads out the articles it is applying."""
-    return View(_Rules(v.s), v.now)
-
-
-class _Rules:
-    def __init__(self, s):
-        self.round_kind = s.round_kind
-        self.rules = {k: r for k, r in s.rules.items() if r.round_kind is s.round_kind}
+    centred(c, y + 2, T.bg, lambda s: draw_chips(s, 0, 0, c.w - 8, v, T))
 
 
 def _on_the_stand(v: View) -> tuple[str, tuple | None]:
@@ -232,7 +219,7 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool, closing: b
     if concept.rebuilding(now):
         centre(c, x, w, y + 1, rebuilt(concept), GOLD, attr=BOLD)
     else:
-        number = f"{concept.slot}   integrity {round(level)}"
+        number = f"{concept.slot}   health {round(level)}"
         centre(c, x, w, y + 1, number, T.damage_text if level < 45 else T.dim)
     y += 3 if roomy else 2
     if closing:

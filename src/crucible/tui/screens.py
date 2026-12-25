@@ -126,7 +126,7 @@ class StageView(CanvasView):
             return
         STAGES[self.app.mode].draw(canvas, view)
         if over == "card":
-            draw_card(canvas, view, theme, "Enter")
+            draw_card(canvas, view, theme, "Enter to go on" if self.app.holding else "Enter closes this")
         if view.s.fatal:
             self._stopped(canvas, view.s.fatal, THEMES[self.app.mode])
 

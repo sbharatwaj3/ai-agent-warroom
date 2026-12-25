@@ -219,7 +219,7 @@ async def test_the_demo_waits_at_every_step_and_can_be_played_twice():
                 await settle(pilot, lambda: "Enter go on" in keys(app))
                 assert app.state.round_index == step  # it does not run on by itself
                 await pilot.press("enter")
-            await settle(pilot, lambda: app.state.finished and "Same Supper" in seen(app))
+            await settle(pilot, lambda: app.state.finished and "build prompt" in keys(app))
             await settle(pilot, lambda: "home" in keys(app))
             await pilot.press("h")
             await settle(pilot, lambda: isinstance(app.screen, HomeScreen))

@@ -330,6 +330,8 @@ class AskScreen(Animated):
         before = self.app.desk.settings.models.get(chair.family)
         chair.index = next((i for i, option in enumerate(options) if before and option.id == before), 0)
         self.changed()
+        if self.step == 3:
+            self._review()
 
     # --- the picture -------------------------------------------------------------------------------
 

@@ -491,7 +491,7 @@ def test_run_ids_are_unique_readable_and_resolvable(store):
     assert store.resolve_run_id(other[:-1]) == other
     with pytest.raises(LookupError, match="more than one"):
         store.resolve_run_id("2")
-    with pytest.raises(LookupError, match="crucible history"):
+    with pytest.raises(LookupError, match="warroom history"):
         store.resolve_run_id("nope%")
 
 

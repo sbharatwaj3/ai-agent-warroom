@@ -157,7 +157,7 @@ def draw_card(c: Canvas, v: View, t: Theme, go: str) -> None:
     for line in watch:
         c.text(x + 4, row, line, t.dim)
         row += 1
-    right(c, x + w - 4, y + 1, go, t.dim)
+    right(c, x + w - 4, y + 1, go, t.accent)
 
 
 # --- the prompt, taken apart ------------------------------------------------------------------------
