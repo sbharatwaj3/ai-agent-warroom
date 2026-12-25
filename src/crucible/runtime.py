@@ -53,7 +53,7 @@ def describe(event: ArenaEvent) -> str | None:
         case "user_directive" | "hard_steer":
             return f"  You: {escape(p['text'])}"
         case "run_error":
-            return f"  [red]{'Stopped' if p['fatal'] else 'Problem'}:[/] {who}{escape(event.summary)}"
+            return f"  [red]{'Stopped' if p['fatal'] else 'Problem'}:[/] {escape(event.summary)}"
         case "run_completed":
             return f"\nSaved to {escape(str(p['export_dir']))}"
     return None
