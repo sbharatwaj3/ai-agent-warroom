@@ -2,6 +2,8 @@
 
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -118,3 +120,8 @@ async def test_files_for_people_never_mention_attack_numbers(tmp_path):
         text = (folder / name).read_text(encoding="utf-8")
         assert not re.search(r"\bA\d+:", text), name
     assert re.search(r"After (Claude|Gemini|GPT)'s attack", (folder / "CHAMPION_BLUEPRINT.md").read_text(encoding="utf-8"))
+
+
+def test_python_dash_m_works_without_the_generated_launcher():
+    done = subprocess.run([sys.executable, "-m", "crucible", "history"], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and "No runs yet" in done.stdout

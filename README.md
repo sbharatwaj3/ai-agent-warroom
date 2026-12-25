@@ -12,10 +12,15 @@ You need [uv](https://docs.astral.sh/uv/) and at least two of the three CLIs, in
 (Antigravity) and `codex`. CRUCIBLE uses the logins you already have. It needs no API keys.
 
 ```
-uv tool install git+https://github.com/sbharatwaj3/ai-agent-warroom
-crucible doctor
-crucible run
+git clone https://github.com/sbharatwaj3/ai-agent-warroom
+cd ai-agent-warroom
+uv run crucible doctor
+uv run crucible run
 ```
+
+To have `crucible` everywhere: `uv tool install git+https://github.com/sbharatwaj3/ai-agent-warroom`. If Windows
+Smart App Control blocks the small launcher that creates, leave the setting alone and use
+`uv run python -m crucible` from the folder instead. The examples below assume `crucible` is on your path.
 
 `crucible run` with no topic opens a brief builder. To skip it:
 
