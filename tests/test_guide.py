@@ -278,6 +278,12 @@ def test_the_sentence_says_who_attacks_what_and_why():
     assert words == "Gemini attacks Standup Skipper: it says this already exists. That costs it 40 health."
 
 
+def test_three_of_a_kind_are_called_that():
+    events = until(script(), "round_started")
+    events[0].payload["agents"] = ["claude", "claude-2", "claude-3"]
+    assert happening(shown(events)).startswith("Three Claudes are each inventing two ideas.")
+
+
 def test_every_round_but_the_first_has_a_card_and_every_verdict_a_meaning():
     from crucible.contracts import TAG_WORDS
 

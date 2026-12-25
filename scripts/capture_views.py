@@ -63,6 +63,7 @@ MOMENTS[ArenaMode.WARROOM] |= {
     "guide5": ("", 0, 2.0, ["w", *["enter"] * 4]),
     "ask1": ("", 0, 2.0, ["a"]),
     "ask2": ("", 0, 2.0, ["a", "x", "enter"]),
+    "ask2_choice": ("", 0, 2.0, ["a", "x", "enter", "right", "right", "space", "left"]),
     "ask2_solo": ("", 0, 2.0, ["a", "x", "enter", "space", "right", "right", "space"]),
     "ask3": ("", 0, 2.0, ["a", "x", *["enter"] * 2]),
     "ask4": ("", 0, 2.0, ["a", "x", *["enter"] * 3]),
@@ -145,7 +146,7 @@ async def capture(
             await pilot.press("space" if key == " " else key)
             await pilot.pause()
         if not kind:
-            await asyncio.sleep(2.5)  # one CLI takes a moment to list its models
+            await asyncio.sleep(4)  # one CLI takes a moment to list its models
             clock.t += after
             app.tick()
         clock.t += 1 / 15

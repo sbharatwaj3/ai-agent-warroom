@@ -9,8 +9,8 @@
 ## Verification Commands
 - Unit & E2E tests: `uv run pytest -v`
 - Lint: `uv run ruff check .`
-- CLI healthcheck: `uv run crucible doctor`
-- Mock animated demo (all modes): `uv run crucible run "test topic" --mock --mode warroom`
+- CLI healthcheck: `uv run warroom doctor`
+- Demo, all rooms: `uv run warroom demo --mode warroom`
 - Visual capture pass (Wave 3): `uv run python scripts/capture_views.py`
 
 ## Amendments (these win over the spec where they differ)
@@ -21,3 +21,9 @@
 - Mock runs are flagged `mock` everywhere and never count toward the leaderboard.
 - "Blind" is a promise between the MODELS: no prompt says who wrote a concept. Viewers see live searches and attackers, so a careful viewer can guess; the UI must not claim otherwise or add hints of its own.
 - People read `contracts.TAG_WORDS`, never raw verdict codes, and never attack ids like `A5`.
+- `AgentId` is a SEAT, not a brand: `claude-2` is Claude's second seat. Loop over `FAMILIES` when you mean the three brands and over `state.agents` / `engine.agents` when you mean who is playing. Never assume three seats or six ideas.
+- `brief_read` is one model's reading of the prompt, for the viewer only. It never enters another prompt.
+- The two-row strip and the round cards (`tui/story.py`) are the only place that explains. Write them for somebody who has never seen this: no codes, no "integrity", no round jargon.
+- The demo always answers `DEMO_BRIEF`; ideas on screen must fit the question on screen.
+- Tests never touch the real home folder (`tests/conftest.py`): settings, database and results all go to a temporary one.
+- Bare `python` can hang on Windows (Store alias). Use `uv run python`.

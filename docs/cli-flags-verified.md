@@ -64,3 +64,15 @@ codex exec - --json --skip-git-repo-check --sandbox read-only --ephemeral --igno
 | standard | medium | medium | medium |
 | high | high | high | high |
 | max | max | max | xhigh |
+
+## Which model is running
+
+Checked 2026-12-25.
+
+| | List of models | How to choose | Says what it ran |
+| --- | --- | --- | --- |
+| claude | none; the aliases `opus`, `sonnet`, `haiku`, `fable` | `--model <alias>` | yes, `model` on the `init` event, such as `claude-opus-5-6` |
+| agy | `agy models`, about 1.5 s, one line per model AND effort: `gemini-helium-high<TAB>Gemini Helium (High)` | `--model gemini-helium-high`, without `--effort` | no |
+| codex | `~/.codex/models_cache.json`, its own picker's list (`visibility`, `priority`) | `-m <slug>` | no |
+
+The highest effort in agy's ids is `xhigh`; there is no `max`.

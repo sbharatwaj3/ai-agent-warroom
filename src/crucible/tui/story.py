@@ -70,6 +70,8 @@ CARDS: dict[RoundKind, Card] = {
 
 def names(v: View) -> str:
     who = [NAMES[a] for a in v.s.agents]
+    if len(who) > 2 and len({a.family for a in v.s.agents}) == 1:
+        return f"Three {who[0]}s"
     return f"{', '.join(who[:-1])} and {who[-1]}" if len(who) > 1 else "".join(who)
 
 
@@ -87,7 +89,7 @@ def happening(v: View) -> str:
         return "The ideas are in. Nobody is told who wrote which one."
     wait = "" if s.mock or v.replay else " This takes a few minutes."
     return {
-        RoundKind.DIVERGE: f"{names(v)} are each inventing two ideas. They cannot see each other's work.{wait}",
+        RoundKind.DIVERGE: f"{names(v)} are each inventing two ideas. They cannot see each other.{wait}",
         RoundKind.RED_TEAM: f"They are reading each other's ideas and looking for weak spots.{wait}",
         RoundKind.MUTATE_OR_KILL: f"Each author is deciding which of its two ideas to give up, and repairing the other.{wait}",
         RoundKind.CROSS_EXAM: f"The attacks are being checked by a model that has nothing to gain.{wait}",
