@@ -161,7 +161,8 @@ def test_chunker_coalesces_deltas():
     assert out and all(80 <= len(x) <= 200 for x in out)
     assert c.add("tail") is None
     now[0] = 5.0
-    assert c.add(" late").endswith("tail late")
+    assert c.add(" late").endswith("tail ")
+    assert c.flush() == "late"
     assert c.flush() is None
 
 
@@ -1045,3 +1046,15 @@ async def test_mock_reads_the_real_prompts():
     assert final.codename == champion.codename
     assert final.directives_honored == honoured
     assert all(r.directive_compliance == honoured for r in replies[:-1])
+
+
+def test_streamed_text_is_never_cut_inside_a_word():
+    now = [0.0]
+    chunker = base.Chunker(clock=lambda: now[0])
+    text = "Neighbours sign blindly while teenagers deliberate about something consequential and visible " * 6
+    out = []
+    for i in range(0, len(text), 5):
+        now[0] += 0.2
+        out.append(chunker.add(text[i : i + 5]))
+    out.append(chunker.flush())
+    assert " ".join(piece.strip() for piece in out if piece).split() == text.split()

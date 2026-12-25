@@ -272,7 +272,7 @@ async def run_streaming(
 
 
 class Chunker:
-    """Turns token deltas into readable pieces: a sentence or ~80-200 characters, or 1.5 s worth."""
+    """Turns token deltas into readable pieces: whole words, ~80-200 characters or 1.5 s worth."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock, self._buf, self._since = clock, "", 0.0
@@ -282,8 +282,10 @@ class Chunker:
             self._since = self._clock()
         self._buf += delta
         n = len(self._buf)
-        if n >= 200 or (n >= 80 and self._buf[-1] in " \n.!?") or (delta and self._clock() - self._since >= 1.5):
-            return self.flush()
+        if n >= 200 or (n >= 80 and self._buf[-1].isspace()) or (delta and self._clock() - self._since >= 1.5):
+            words = max(self._buf.rfind(" "), self._buf.rfind("\n")) + 1 or n  # never cut inside a word
+            out, self._buf, self._since = self._buf[:words], self._buf[words:], self._clock()
+            return out
         return None
 
     def flush(self) -> str | None:
