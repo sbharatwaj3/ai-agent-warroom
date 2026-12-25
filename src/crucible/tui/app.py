@@ -337,6 +337,9 @@ class WarRoomApp(App):
         await self._stopped()
         if self._reel_run:
             self._reel_run.cancel()
+        if self.frozen:
+            self.freeze()
+        self._run = self._stop = None  # nothing runs any more, so the next q or debate starts clean
         while len(self.screen_stack) > 1 and not isinstance(self.screen, HomeScreen):
             self.pop_screen()
         if not isinstance(self.screen, HomeScreen):

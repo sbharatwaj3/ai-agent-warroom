@@ -399,3 +399,17 @@ def test_settings_survive_a_round_trip_and_a_broken_file(tmp_path):
 def test_the_review_shows_what_is_really_sent():
     brief = IdeationBrief(topic="A lamp that listens", constraints=["cheap"])
     assert "A lamp that listens" in Desk().prompt(brief) and "cheap" in Desk().prompt(brief)
+
+
+async def test_after_going_home_everything_still_works():
+    app, _ = office()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.press("d")
+        await settle(pilot, lambda: app.state.brief)
+        await pilot.press("enter", "space")
+        assert app.frozen
+        await pilot.press("h")
+        await settle(pilot, lambda: isinstance(app.screen, HomeScreen))
+        assert not app.frozen and not app.stopping  # so q works, and the next debate moves
+        await pilot.press("q")
+        await settle(pilot, lambda: not app.is_running)
