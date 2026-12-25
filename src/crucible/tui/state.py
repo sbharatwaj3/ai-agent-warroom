@@ -7,20 +7,32 @@ pure function of (state, now), which is what makes a frozen capture or a mode sw
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from crucible.contracts import GREEK_SLOTS, AgentId, AgentVisualState, ArenaEvent, RoundKind, RuleCode
+from crucible.contracts import (
+    GREEK_SLOTS,
+    TAG_WORDS,
+    AgentId,
+    AgentVisualState,
+    ArenaEvent,
+    RoundKind,
+    RuleCode,
+)
 
 TRAVEL = 0.55  # seconds a beam needs to reach its card
 DRAIN = 0.8  # seconds an integrity bar takes to settle
-KILL_TIME = 1.7  # seconds from the strike to the grave
+KILL_TIME = 1.9  # seconds from the strike to the grave
 LONGEST_LAG = 9.0  # the further staging falls behind, the faster it plays
 SLOTS = "".join(GREEK_SLOTS)
-SCENE = {"pitch": 0.35, "attack": 1.5, "kill": 2.2, "mutate": 0.9, "ruling": 2.8, "vote": 1.2, "crown": 2.0}
+SCENE = {"pitch": 0.35, "attack": 1.5, "kill": 2.2, "mutate": 2.8, "ruling": 2.8, "vote": 1.2, "crown": 4.0}
+STRUCK = 1.3  # seconds an old pitch stays, crossed out, before its successor is typed
+TYPING = 110  # characters per second
+ON_STAGE = 3.0  # how long a scene keeps its actor in the light when nothing follows
 
 
 @lru_cache(maxsize=4096)
@@ -28,6 +40,10 @@ def clean(text: str) -> str:
     """One line of printable text: whitespace collapsed, control and direction characters gone."""
     flat = " ".join(unicodedata.normalize("NFC", text).split())
     return "".join(c for c in flat if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co"))
+
+
+def tag_words(code: str) -> str:
+    return TAG_WORDS.get(code, code.replace("_", " ").lower())
 
 
 def ease(x: float) -> float:
@@ -103,10 +119,30 @@ class RulingShown:
     prosecutor: AgentId | None
     tag: str
     argument: str
+    delta: int  # what it did to the integrity
 
     @property
     def at(self) -> float:
         return self.cue.at
+
+
+@dataclass(slots=True)
+class Change:
+    """One line of a mutation log. A rejected one means the author disputed the attack instead."""
+
+    attack_id: str | None
+    text: str
+    rejected: bool
+
+    @classmethod
+    def parse(cls, line: str) -> Change:
+        attack_id, text = re.match(r"(?:(A\d+):\s*)?(.*)", clean(line)).groups()
+        rejected = text.lower().startswith("rejected:")
+        return cls(attack_id, text[9:].strip() if rejected else text, rejected)
+
+    @property
+    def words(self) -> str:
+        return f"Disputed: {self.text}" if self.rejected else self.text
 
 
 @dataclass(slots=True)
@@ -129,11 +165,32 @@ class Concept:
     reason: str = ""
     killed: Cue | None = None
     mutated: Cue | None = None
-    mutations: list[str] = field(default_factory=list)
+    before: str = ""  # the pitch it had before it was rebuilt
+    gained: int = 0
+    changes: list[Change] = field(default_factory=list)
+
+    @property
+    def amendment(self) -> str:
+        """The one change worth a line: what it did, rather than what it argued about."""
+        done = [c for c in self.changes if not c.rejected] or self.changes
+        return done[0].words if done else ""
 
     @property
     def killed_at(self) -> float | None:
         return self.killed.at if self.killed else None
+
+    def pitch(self, now: float) -> tuple[str, bool, int]:
+        """(one-liner on show, crossed out?, characters already typed)."""
+        if not self.mutated or self.before == self.one_liner:
+            return self.one_liner, False, len(self.one_liner)
+        age = now - self.mutated.at
+        if age < STRUCK:
+            return self.before, age >= 0, len(self.before)
+        return self.one_liner, False, int((age - STRUCK) * TYPING)
+
+    def rebuilding(self, now: float) -> bool:
+        """Its mutation is the scene on stage."""
+        return self.mutated is not None and 0 <= now - self.mutated.at < SCENE["mutate"]
 
     def level(self, now: float) -> float:
         """Integrity as shown at `now`: each change eases in once its scene reaches the card."""
@@ -175,6 +232,14 @@ class Directive:
     at: float
 
 
+def _grow(old: str, new: str, limit: int) -> str:
+    """Add a chunk to a text; some providers send the whole text so far, some send pieces of it."""
+    if not old or new.startswith(old):
+        return new
+    gap = "" if old[-1].isspace() or new[0].isspace() else " "  # chunks end between words, stripped
+    return (old + gap + new)[-limit:]
+
+
 class ArenaState:
     def __init__(self) -> None:
         self.topic = ""
@@ -197,6 +262,10 @@ class ArenaState:
         self.unmasked: dict | None = None
         self.directives: dict[int, Directive] = {}
         self.searches: deque[Search] = deque(maxlen=60)
+        self.draft = ""  # the blueprint as it is being written, by a writer nobody names
+        self.draft_searches: list[Search] = []
+        self._draft_hidden, self._draft_at = 0, 0.0
+        self.round_ms = 0
         self.errors: list[str] = []
         self.fatal: str | None = None
         self.finished = False
@@ -214,9 +283,6 @@ class ArenaState:
     def graveyard(self) -> list[Concept]:
         return sorted((c for c in self.concepts.values() if not c.alive), key=lambda c: SLOTS.find(c.slot))
 
-    def last_hit(self, now: float) -> Hit | None:
-        return next((h for h in reversed(self.hits) if h.lands <= now), None)
-
     def flying(self, now: float, tail: float = 1.2) -> list[Hit]:
         """Hits in the air or still throwing sparks."""
         return [h for h in self.hits if h.at <= now < h.lands + tail]
@@ -224,6 +290,41 @@ class ArenaState:
     def moment(self, now: float) -> tuple[str, object, float] | None:
         """The newest thing worth explaining: (kind, object, when it showed)."""
         return next(self.moments(now), None)
+
+    def acting(self, now: float) -> tuple[AgentId, str, str] | None:
+        """(agent, verb, slot) while that agent's scene is on stage."""
+        kind, thing, at = self.moment(now) or ("", None, 0.0)
+        if now - at > ON_STAGE:
+            return None
+        if kind == "hit" and thing.agent:
+            return thing.agent, "attacking", thing.slot
+        if kind == "ruling" and thing.examiner:
+            return thing.examiner, "ruling on", thing.slot
+        return (thing.voter, "voting", thing.ranking[0]) if kind == "vote" else None
+
+    @property
+    def writing(self) -> bool:
+        """The champion is known and its blueprint is on its way."""
+        return self.round_kind is RoundKind.SYNTHESIS and self.unmasked is None and not self.finished
+
+    def draft_shown(self, now: float) -> str:
+        """The draft with its newest chunk still arriving: chunks land in lumps, reading does not."""
+        rate = max(45.0, self._draft_hidden / 2)
+        hidden = max(0, self._draft_hidden - int((now - self._draft_at) * rate))
+        return self.draft[: len(self.draft) - hidden]
+
+    def reason(self) -> Ballot | None:
+        """The ballot that best says why the champion won."""
+        for_it = [b for b in self.votes.values() if self.champion in b.ranking]
+        return min(for_it, key=lambda b: b.ranking.index(self.champion), default=None)
+
+    def fix(self) -> tuple[Hit, Change | None] | None:
+        """After the unmask: the attack that forced the champion to change, and its answer to it."""
+        attack_id = (self.unmasked or {}).get("saving_attack_id")
+        hit = next((h for h in self.hits if attack_id and h.id == attack_id), None)
+        if not hit or hit.slot not in self.concepts:
+            return None
+        return hit, next((c for c in self.concepts[hit.slot].changes if c.attack_id == attack_id), None)
 
     def moments(self, now: float) -> Iterator[tuple[str, object, float]]:
         """Everything that has been staged, newest first."""
@@ -285,6 +386,8 @@ class ArenaState:
         self._cues_before_round = len(self._cues)
         self.round_kind, self.round_index = e.round_kind, p["index"]
         self.round_title, self.round_at = clean(p["title"]) + (", restarted" if p["restart"] else ""), now
+        self.round_ms = e.timestamp_ms
+        self.draft, self.draft_searches, self._draft_hidden = "", [], 0
         for agent in self.agents.values():
             agent.line, agent.kind = "", "status"
 
@@ -307,19 +410,19 @@ class ArenaState:
                 agent.line, agent.kind = clean(e.summary), "status"
 
     def _on_agent_stream_chunk(self, e: ArenaEvent, p: dict, now: float) -> None:
-        if not (agent := self._agent(e)) or not e.detail.strip():
+        if not e.detail.strip():
             return
-        old = agent.raw if agent.kind == "stream" else ""
-        if e.detail.startswith(old):  # some providers send the whole text so far, some send deltas
-            agent.raw = e.detail
-        else:
-            gap = " " if old[-1] in ".!?:" and e.detail[0].isalnum() else ""
-            agent.raw = (old + gap + e.detail)[-1500:]
-        agent.line, agent.kind = clean(agent.raw), "stream"
+        if e.agent is None:
+            seen = len(self.draft_shown(now))
+            self.draft = _grow(self.draft, e.detail, 60_000)
+            self._draft_hidden, self._draft_at = max(0, len(self.draft) - seen), now
+        elif agent := self._agent(e):
+            agent.raw = _grow(agent.raw if agent.kind == "stream" else "", e.detail, 1500)
+            agent.line, agent.kind = clean(agent.raw), "stream"
 
     def _on_web_search(self, e: ArenaEvent, p: dict, now: float) -> None:
         search = Search(e.agent, clean(e.url_or_query or ""), p.get("kind", "search"), now)
-        self.searches.append(search)
+        (self.searches if e.agent else self.draft_searches).append(search)
         if agent := self._agent(e):
             self._set_state(agent, AgentVisualState.SEARCHING_WEB, now)
             agent.line, agent.kind, agent.look_up = search.text, "search", search
@@ -340,23 +443,25 @@ class ArenaState:
             return
         cue = self._cue("attack", now)
         self.hits.append(
-            Hit(cue, p["attack_id"], e.agent, e.target_slot, p["severity"], p["verdict_tag"].replace("_", " "),
+            Hit(cue, p["attack_id"], e.agent, e.target_slot, p["severity"], tag_words(p["verdict_tag"]),
                 clean(p["killing_argument"]), clean(p["demanded_fix"]), [clean(u) for u in p["evidence_urls"]],
                 p["integrity_before"], p["integrity_after"])
         )  # fmt: skip
         self._change_level(concept, cue, TRAVEL, p["integrity_after"])
-        self._remember("hit", self.hits[-1], cue, TRAVEL)
+        self._remember("hit", self.hits[-1], cue)
 
     def _on_concept_killed(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
             concept.alive, concept.reason, concept.killed = False, clean(p["reason"]), self._cue("kill", now)
+            self._change_level(concept, concept.killed, 0.3, 0)
             self._remember("kill", concept, concept.killed)
 
     def _on_concept_mutated(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
             concept.mutated = self._cue("mutate", now)
+            concept.before, concept.gained = concept.one_liner, p["integrity"] - concept.integrity
             concept.codename, concept.one_liner = clean(p["codename"]), clean(p["one_liner"])
-            concept.mutations = [clean(m) for m in p["mutation_log"]]
+            concept.changes = [Change.parse(line) for line in p["mutation_log"]]
             self._change_level(concept, concept.mutated, 0.2, p["integrity"])
             self._remember("mutation", concept, concept.mutated)
 
@@ -366,8 +471,8 @@ class ArenaState:
         cue = self._cue("ruling", now)
         self.rulings.append(
             RulingShown(cue, e.target_slot, p["ruling"], clean(p["reasoning"]), clean(p["exhibit_url"]), e.agent,
-                        AgentId(p["prosecutor"]) if p["prosecutor"] else None, p["verdict_tag"].replace("_", " "),
-                        clean(p["killing_argument"]))
+                        AgentId(p["prosecutor"]) if p["prosecutor"] else None, tag_words(p["verdict_tag"]),
+                        clean(p["killing_argument"]), p["integrity_after"] - concept.integrity)
         )  # fmt: skip
         self._change_level(concept, cue, 0.3, p["integrity_after"])
         self._remember("ruling", self.rulings[-1], cue)

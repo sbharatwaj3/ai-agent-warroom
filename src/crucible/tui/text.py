@@ -7,7 +7,7 @@ from functools import lru_cache
 from rich.cells import cell_len as cells
 from rich.cells import set_cell_size
 
-__all__ = ["cells", "fit", "short_url", "tail", "wrap"]
+__all__ = ["cells", "fit", "flow", "short_url", "tail", "wrap"]
 
 
 @lru_cache(maxsize=8192)
@@ -61,6 +61,23 @@ def tail(text: str, width: int, lines: int) -> tuple[str, ...]:
             break
         kept = longer
     return wrap(kept, width, lines) if kept != "…" else ("…" + set_cell_size(text[-width + 1 :], width - 1),)
+
+
+@lru_cache(maxsize=64)
+def flow(markdown: str, width: int) -> list[tuple[str, bool]]:
+    """Growing Markdown as plain rows, (text, is a heading), with its marks taken off."""
+    rows: list[tuple[str, bool]] = []
+    for line in markdown.split("\n"):
+        bare = line.strip().replace("**", "").replace("`", "")
+        heading = bare.startswith("#")
+        if bare.startswith(("- ", "* ")):
+            bare = "· " + bare[2:]
+        found = wrap(bare.lstrip("# "), width, 10_000)
+        if found:
+            rows += [(row, heading) for row in found]
+        elif rows and rows[-1][0]:
+            rows.append(("", False))
+    return rows
 
 
 @lru_cache(maxsize=2048)

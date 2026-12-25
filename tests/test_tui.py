@@ -5,14 +5,14 @@ from pathlib import Path
 import pytest
 from tui_script import BUILD_PROMPT, CONCEPTS, FrozenClock, ScriptedSession, script
 
-from crucible.contracts import AgentId, AgentVisualState, ArenaEvent, ArenaMode, RoundKind, RuleCode
+from crucible.contracts import TAG_WORDS, AgentId, AgentVisualState, ArenaEvent, ArenaMode, RoundKind, RuleCode
 from crucible.tui import WarRoomApp
 from crucible.tui import state as state_module
 from crucible.tui.arena_canvas import BOLD, STRIKE, Canvas, contrast, mix
 from crucible.tui.lettering import BIG, SMALL, banner_width, draw_banner
 from crucible.tui.stages import STAGES
 from crucible.tui.state import ArenaState
-from crucible.tui.text import cells, fit, short_url, tail, wrap
+from crucible.tui.text import cells, fit, flow, short_url, tail, wrap
 from crucible.tui.theme import THEMES, View
 
 
@@ -71,8 +71,6 @@ def test_a_burst_of_attacks_is_staged_one_after_another():
     starts = [h.at for h in s.hits]
     assert starts == sorted(starts) and len(set(starts)) == len(starts)
     assert starts[-1] < 10 + 16  # a long queue plays faster instead of lagging without end
-    assert s.last_hit(starts[0] + 0.1) is None
-    assert s.last_hit(s.hits[0].lands) is s.hits[0]
     assert s.busy_until > starts[-1]
 
 
@@ -112,8 +110,7 @@ def test_agent_shows_its_newest_words_whether_chunks_are_deltas_or_whole():
     say("One binary")
     say("One binary, no server.")
     assert s.agents[AgentId.GPT].line == "One binary, no server."
-    say(" Then a que")
-    say("ue.")
+    say("Then a queue.")
     say("New thought.")
     assert s.agents[AgentId.GPT].line == "One binary, no server. Then a queue. New thought."
 
@@ -137,8 +134,8 @@ def test_error_stops_the_agent_and_fatal_is_kept():
 def test_moment_is_the_newest_scene_on_stage():
     s = play(script())
     first = s.hits[0]
-    assert s.moment(first.at) is None
-    assert s.moment(first.lands)[:2] == ("hit", first)
+    assert s.moment(first.at - 0.01) is None
+    assert s.moment(first.at)[:2] == ("hit", first)  # words and beam are about the same attack
     beta = s.concepts["β"]
     assert s.moment(beta.killed_at)[:2] == ("kill", beta)
     assert s.moment(1e9)[0] == "crown"
@@ -150,6 +147,72 @@ def test_events_about_unknown_slots_are_ignored():
         if e.event_type in ("attack_beam", "concept_killed", "concept_mutated", "tribunal_ruling", "champion_crowned"):
             s.apply(e)
     assert not s.concepts and not s.hits
+
+
+def test_verdicts_are_people_words():
+    s = play(script(ArenaMode.TRIBUNAL))
+    assert {h.tag for h in s.hits} <= set(TAG_WORDS.values())
+    assert s.rulings[0].tag == "clone found" and s.rulings[0].delta == 0 and s.rulings[1].delta == -12
+
+
+def test_a_kill_drains_the_bar_to_nothing():
+    s = play(script(), is_type("concept_killed"))
+    beta = s.graveyard()[0]
+    assert beta.level(beta.killed_at) == 52 and beta.level(beta.killed_at + 2) == 0
+
+
+def test_mutations_lose_their_attack_id_and_know_when_they_are_a_dispute():
+    epsilon = play(script()).concepts["ε"]
+    first, second = epsilon.changes
+    assert first.attack_id == "A4" and first.rejected and first.text.startswith("the halfway thought")
+    assert second.attack_id == "A8" and not second.rejected and second.text.startswith("Stores the last")
+    s = play(script(), is_type("concept_mutated"))
+    note = ArenaEvent(timestamp_ms=0, event_type="concept_mutated", target_slot="γ", payload={
+        "codename": "Tidewrack", "one_liner": "x", "mutation_log": ["Unchanged: no legal answer"], "integrity": 80})
+    s.apply(note)
+    assert s.concepts["γ"].changes[0].attack_id is None
+
+
+def test_a_rebuilt_pitch_is_struck_first_and_then_arrives():
+    s = play(script())
+    gamma = s.concepts["γ"]
+    at = gamma.mutated.at
+    assert gamma.pitch(at - 0.1)[:2] == (CONCEPTS["γ"][1], False)
+    assert gamma.pitch(at + 0.5)[:2] == (CONCEPTS["γ"][1], True)
+    text, struck, shown = gamma.pitch(at + 1.6)
+    assert text.startswith("Abandoned") and not struck and 0 < shown < len(text)
+    assert gamma.pitch(at + 9)[2] >= len(text)
+    assert gamma.gained == 20
+
+
+def test_the_agent_on_stage_is_the_one_whose_hit_is_showing():
+    s = play(script())
+    for hit in s.hits[:3]:
+        assert s.acting(hit.at + 0.1) == (hit.agent, "attacking", hit.slot)
+    assert s.acting(s.hits[-1].at + 30) is None
+    ballot = s.votes[AgentId.GEMINI]
+    assert s.acting(ballot.cue.at)[:2] == (AgentId.GEMINI, "voting")
+
+
+def test_the_blueprint_grows_without_naming_a_writer():
+    s = play(script(), is_type("rule_triggered", 10))
+    assert s.writing and s.draft.startswith("One binary, one SQLite file")
+    assert [q.text for q in s.draft_searches] == ["git for-each-ref committerdate stale"]
+    assert all(q.agent for q in s.searches)
+    assert not play(script()).writing
+
+
+def test_the_fix_is_the_answer_to_the_attack_that_forced_it():
+    s = play(script())
+    hit, change = s.fix()
+    assert (hit.id, hit.agent) == ("A6", AgentId.GPT) and change.text.startswith("Anything released")
+    s.unmasked["saving_attack_id"] = None
+    assert s.fix() is None
+
+
+def test_the_reason_comes_from_a_judge_who_put_the_winner_first():
+    s = play(script())
+    assert s.reason().voter in (AgentId.CLAUDE, AgentId.GPT) and s.reason().ranking[0] == "γ"
 
 
 def test_a_ballot_keeps_only_slots_that_exist():
@@ -207,6 +270,12 @@ def test_wrap_marks_what_it_drops_and_never_exceeds_the_width():
 def test_tail_keeps_the_newest_words():
     assert tail("one two three four five", 12, 1) == ("…four five",)
     assert tail("one two", 12, 2) == ("one two",)
+
+
+def test_flow_reads_markdown_as_paragraphs():
+    rows = flow("# Plan\n\nOne **bold** step with `code`.\n- first\n\n\n## Next", 14)
+    assert rows == [("Plan", True), ("", False), ("One bold step", False), ("with code.", False), ("· first", False),
+                    ("", False), ("Next", True)]  # fmt: skip
 
 
 def test_short_url_drops_the_noise():

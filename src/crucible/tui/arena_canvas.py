@@ -44,6 +44,21 @@ def contrast(a: int, b: int) -> float:
 
 
 @lru_cache(maxsize=65536)
+def legible(fg: int, bg: int, floor: float = 3.0) -> int:
+    """`fg`, moved towards white or black only as far as it takes to be read on `bg`."""
+    pole = 0xFFFFFF if _luminance(bg) < 0.18 else 0x000000
+    k = 0.0
+    while contrast(color := mix(fg, pole, k), bg) < floor and k < 1:
+        k += 0.05
+    return color
+
+
+def faded(fg: int, bg: int, k: float) -> int:
+    """Text sinking into its ground by k (0..1), but never below what can be read."""
+    return legible(mix(fg, bg, k), bg, 3.1)
+
+
+@lru_cache(maxsize=65536)
 def _style(fg: int, bg: int, attr: int) -> Style:
     return Style(
         color=f"#{fg:06x}",
