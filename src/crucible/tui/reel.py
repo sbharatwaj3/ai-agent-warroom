@@ -17,15 +17,17 @@ class Reel:
         self._events, self._at, self._skip_to = events, 0, 0
 
     async def run(self, on_event: EventCallback) -> None:
-        last = 0
+        last, wait = 0, 0.0
         for i, event in enumerate(self._events):
             self._at = i
-            wait = min(event.timestamp_ms - last, LONGEST_GAP_MS) / 1000
+            wait += min(event.timestamp_ms - last, LONGEST_GAP_MS) / 1000
             last = event.timestamp_ms
             while self._at >= self._skip_to and (wait > 0 or self.paused):
                 await asyncio.sleep(STEP)
                 if not self.paused:
                     wait -= STEP * self.speed
+            if wait < -STEP * self.speed or i < self._skip_to:
+                wait = 0.0  # only one step of overshoot is owed
             await on_event(event)
 
     async def inject_directive(self, text: str, hard_steer: bool) -> None:

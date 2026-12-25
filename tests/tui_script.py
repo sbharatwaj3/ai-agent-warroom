@@ -130,9 +130,14 @@ KILLS = {
     "ζ": "A beautiful map that nobody needs on a normal morning.",
 }
 MUTATIONS = {
-    "α": "Only compares against decisions written as testable claims, and shows the claim it tested.",
-    "γ": "Anything released comes back once, thirty days later, to prove the timer wrong.",
-    "ε": "Stores the last failing command and its output as text, never the screen.",
+    "α": ["A2: Only compares against decisions written as testable claims, and shows the claim it tested."],
+    "γ": ["A6: Anything released comes back once, thirty days later, to prove the timer wrong."],
+    "ε": ["A4: Rejected: the halfway thought is the product, and no editor restores it.",
+          "A8: Stores the last failing command and its output as text, never the screen."],
+}
+REBUILT = {  # the pitch after mutation, where it changed
+    "γ": "Abandoned branches, docs and tickets wash up each morning; you keep, hand over or release each one, and "
+    "whatever you release returns once, thirty days later.",
 }
 VOTES = {
     C: (["γ", "α", "ε"], "Tidewrack is the only one that ends. The other two add a screen to the morning."),
@@ -269,11 +274,12 @@ class _Script:
             name, line, _ = CONCEPTS[slot]
             self.add("concept_killed", 1300, target_slot=slot,
                      payload={"codename": name, "one_liner": line, "reason": reason, "integrity": self.hp[slot]})
-        for slot, change in MUTATIONS.items():
+        for slot, changes in MUTATIONS.items():
             name, line, _ = CONCEPTS[slot]
+            line = REBUILT.get(slot, line)
             self.hurt(slot, MUTATION_HEAL)
             self.add("concept_mutated", 700, target_slot=slot, payload={
-                "codename": name, "one_liner": line, "mutation_log": [change], "integrity": self.hp[slot]})
+                "codename": name, "one_liner": line, "mutation_log": changes, "integrity": self.hp[slot]})
 
     def cross_exam(self):
         self.begin(RoundKind.CROSS_EXAM, [(RuleCode.CROSS_EXAMINATION, "Cross-examination")])
@@ -306,10 +312,12 @@ class _Script:
 
     def synthesis(self):
         self.begin(RoundKind.SYNTHESIS, [(RuleCode.FINAL_SYNTHESIS, "Final synthesis")])
-        self.state(C, V.DRAFTING, "Writing the blueprint")
+        for a in (C, G, P):
+            self.state(a, V.DRAFTING, "The champion's blueprint is being written")
+        self.add("web_search", 200, url_or_query="git for-each-ref committerdate stale", payload={"kind": "search"})
         words = "One binary, one SQLite file, no server. A nightly pass collects candidates and the morning view is a queue.".split(" ")
         for i in range(0, len(words), 5):
-            self.add("agent_stream_chunk", 500, agent=C, detail=" ".join(words[i : i + 5]) + " ")
+            self.add("agent_stream_chunk", 500, detail=" ".join(words[i : i + 5]) + " ")
 
     def unmask(self):
         self.add("rule_triggered", 100, rule=RuleCode.IDENTITY_UNMASK, summary="Identities revealed")
@@ -328,7 +336,7 @@ class _Script:
                 "directives_honored": ["Works offline: no server and no model calls"]},
             "authors": authors, "tally": {"γ": 3, "α": 2, "ε": 1},
             "graveyard": [{"slot": s, "codename": CONCEPTS[s][0], "author": authors[s], "reason": r} for s, r in KILLS.items()],
-            "export_dir": "crucible_runs/20260105-091500_something-a-small-team"})
+            "export_dir": "crucible_runs/20260105-091500_something-a-small-team", "saving_attack_id": "A6"})
         self.add("run_completed", 300, payload={"export_dir": "crucible_runs/20260105-091500_something-a-small-team",
                                                 "duration_ms": self.ms})
 

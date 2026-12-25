@@ -13,11 +13,11 @@ from .stage_tribunal import draw_scale
 from .text import fit
 from .theme import THEMES, C, G, P
 
-CHARACTER = {
-    ArenaMode.WARROOM: "Balanced. Three seats, one melt.",
-    ArenaMode.TRIBUNAL: "Strict. Every claim is cross-examined.",
-    ArenaMode.COLOSSEUM: "Bold. Novelty wins, weak ideas die fast.",
-    ArenaMode.STUDIO: "Quiet. The debate as an edited page.",
+CHARACTER = {  # what changes in the rules, from contracts.MODE_RULES
+    ArenaMode.WARROOM: "Balanced scoring, the usual five rounds",
+    ArenaMode.TRIBUNAL: "Cross-exam for the last three. Rewards engineering",
+    ArenaMode.COLOSSEUM: "Hits 40% harder, zero is death. Rewards originality",
+    ArenaMode.STUDIO: "The usual rounds on a quiet page. Rewards focus",
 }
 
 
@@ -39,7 +39,7 @@ def _warroom(c: Canvas, now: float) -> None:
 
 
 def _tribunal(c: Canvas, now: float) -> None:
-    draw_scale(c, 0, max(6, c.h - 1), sin(now * 0.9), now, None)
+    draw_scale(c, 0, max(6, c.h - 1), sin(now * 0.9), [20], 60, now)
 
 
 def _colosseum(c: Canvas, now: float) -> None:

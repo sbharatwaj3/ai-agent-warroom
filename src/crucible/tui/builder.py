@@ -47,13 +47,13 @@ class ModePicker(CanvasView, can_focus=True):
         c.clear(t.bg)
         gap = 2
         w = (c.w - 3 * gap) // 4
-        high = c.h - 4
+        high = c.h - (4 if c.w < 110 else 5) - 1
         for i, mode in enumerate(ArenaMode):
             x, chosen = i * (w + gap), mode is self.app.mode
             draw_preview(c, x, 0, w, high, mode, self.app.now if chosen else i * 3.0, 0.0 if chosen else 0.3)
             ink = t.accent if chosen else t.dim
             c.text(x, high, ("● " if chosen else "○ ") + MODE_NAMES[mode], ink, attr=BOLD if chosen else 0)
-            for k, line in enumerate(wrap(CHARACTER[mode], w - 2, 2)):
+            for k, line in enumerate(wrap(CHARACTER[mode], w - 2, 3)):
                 c.text(x + 2, high + 1 + k, line, t.text if chosen else t.dim)
             if chosen and self.has_focus:
                 c.text(x, c.h - 1, "━" * w, t.accent)
@@ -91,7 +91,9 @@ class Choice(Static, can_focus=True):
         for i, option in enumerate(self.options):
             chosen = i == self.index
             color = t.accent if chosen and self.has_focus else t.text if chosen else t.dim
-            out.append(("● " if chosen else "○ ") + option + "   ", Style(color=hexes(color), bold=chosen))
+            mark = "● " if chosen else "○ "
+            here = chosen and self.has_focus  # underlined too, so the focus is not carried by colour alone
+            out.append(mark + option, Style(color=hexes(color), bold=chosen, underline=here)).append("   ")
         return out
 
     def action_step(self, by: int) -> None:
@@ -112,12 +114,12 @@ class BriefScreen(Animated):
         self.front = Front(id="front")
         yield self.front
         with VerticalScroll(id="form", can_focus=False):
-            with Horizontal(classes="field"):
+            with Horizontal(classes="field first"):
                 yield Label("Topic")
                 yield Input(placeholder="What should they fight about?", id="topic", compact=True)
             with Horizontal(classes="field"):
                 yield Label("Domain")
-                yield Input(placeholder="general", id="domain", compact=True)
+                yield Input(placeholder="general (default)", id="domain", compact=True)
             with Horizontal(classes="field"):
                 yield Label("It must")
                 yield TextArea(placeholder="Constraints, one per line", id="constraints", compact=True)
@@ -132,8 +134,8 @@ class BriefScreen(Animated):
                 yield Label("Effort", id="effort-label")
                 yield Choice(EFFORTS, EFFORTS.index(blank.effort), id="effort")
             with Horizontal(id="go"):
-                yield Button("Start", id="start", compact=True)
-                yield Static(id="trouble")
+                yield Button("Start the debate", id="start", compact=True)
+                yield Static("A real run takes 15 to 20 minutes.", id="trouble")
         yield KeyLine(id="keys")
 
     def on_mount(self) -> None:
@@ -190,10 +192,12 @@ class BriefScreen(Animated):
     def action_start(self) -> None:
         trouble = self.query_one("#trouble", Static)
         if not self.query_one("#topic", Input).value.strip():
+            trouble.add_class("wrong")
             trouble.update(Text("Say what they should fight about first."))
             self.query_one("#topic").focus()
             return
         try:
             self.app.start(self.brief())
         except Exception as error:  # a launch can fail for reasons only its message explains
+            trouble.add_class("wrong")
             trouble.update(Text(f"Could not start: {error}"))

@@ -6,29 +6,37 @@ from math import cos, sin
 
 from crucible.contracts import AgentId, ArenaMode
 
-from .arena_canvas import BOLD, STRIKE, Canvas, mix
+from .arena_canvas import BOLD, STRIKE, Canvas, faded, mix
 from .icons import draw_emblem
 from .lettering import BIG, banner_width, draw_banner, name_plate
-from .state import DRAIN, Concept, ease
+from .state import DRAIN, Concept, RulingShown, ease
 from .text import cells, fit, short_url, tail, wrap
 from .theme import GLYPHS, NAMES, THEMES, View
+from .tribunal_end import draw_verdict, lay_band
 from .widgets import (
+    GAVE_UP,
     centre,
     centred,
     doing,
     draw_bench,
     draw_chips,
     draw_directives,
+    draw_draft,
     draw_places,
+    draw_votes,
     flags,
+    mood,
     quote,
+    rebuilt,
     right,
+    why,
 )
 
 T = THEMES[ArenaMode.TRIBUNAL]
 GOLD = T.accent
 STAMP_HOLD = 1.7  # seconds a ruling covers the stand
 LETTERS = "ABCDEFGH"
+FALL, DROPPED = 0.32, 0.45  # shares of a kill between which the name drops out of sight
 
 
 def moving(v: View) -> bool:
@@ -40,35 +48,46 @@ def draw(c: Canvas, v: View) -> None:
     c.clear(T.bg)
     roomy = c.w >= 130 and c.h >= 36
     top = 1 if roomy else 0
-    _header(c, top, v)
+    _header(c, top, v, roomy)
     y = top + (5 if roomy else 3)
     scale_h = 9 if roomy else 6
     if not v.s.visible(v.now):
         y += (c.h - y - 27) // 2 if roomy else 2
-        draw_scale(c, y, scale_h, 0.0, v.now, None)
+        draw_scale(c, y, scale_h, 0.0, now=v.now)
         _counsel(c, y + scale_h + (2 if roomy else 1), v, roomy)
     else:
         slot, moment = _on_the_stand(v)
         concept = v.s.concepts[slot]
-        draw_scale(c, y, scale_h, _tilt(v, slot), v.now, _counts(v, slot))
-        stand = y + scale_h + 1
-        _stand(c, stand, concept, v, roomy)
+        closing = v.s.writing and v.s.crowned_by(v.now)
+        if closing and not roomy:  # the page needs the room more than the scale does
+            stand = y
+        else:
+            draw_scale(c, y, scale_h, *_weigh(v, slot), v.now)
+            stand = y + scale_h + 1
+        below = _stand(c, stand, concept, v, roomy, closing)
         _rails(c, y - (1 if roomy else 0), concept, moment, v, roomy)
-        _docket(c, c.h - (7 if roomy else 5), slot, v, roomy)
+        if closing:
+            w = c.w - 2 * _rail_width(c) - (12 if roomy else 4)
+            draw_draft(c, (c.w - w) // 2, below, w, c.h - 3 - below, v, T, 0xFFF1C2)
+        else:
+            _docket(c, c.h - (7 if roomy else 5), slot, v, roomy)
+            centred(c, c.h - (3 if roomy else 2), T.bg, lambda s: draw_bench(s, 0, 0, c.w - 2, v, T))
         _stamp(c, stand, v, roomy)
-        centred(c, c.h - (3 if roomy else 2), T.bg, lambda s: draw_bench(s, 0, 0, c.w - 2, v, T))
+        if v.s.crowned_by(v.now):
+            draw_verdict(c, v.s.concepts[v.s.champion].codename, v.now - v.s.crowned.at)
     centred(c, c.h - (2 if roomy else 1), T.bg, lambda s: draw_directives(s, 0, 0, c.w - 4, v, T))
 
 
-def _header(c: Canvas, y: int, v: View) -> None:
+def _header(c: Canvas, y: int, v: View, roomy: bool) -> None:
     s = v.s
-    m = 3 if c.w >= 130 else 1
+    m = 3 if roomy else 1
     left = c.text(m, y, "crucible", GOLD, attr=BOLD) + 2
     c.text(left, y, flags(v), GOLD)
     right(c, c.w - m, y, v.clock, T.text)
-    centre(c, 0, c.w, y, fit(s.topic, c.w - 2 * max(24, left + 14)), T.text)
-    if s.round_index:
-        centre(c, 0, c.w, y + 1, f"round {s.round_index} of 5   {s.round_title}", T.dim)
+    session = f"round {s.round_index} of 5   {s.round_title}" if s.round_index else ""
+    ink, room = (T.text, c.w - 2 * max(24, left + 14)) if roomy else (T.dim, c.w - 2)
+    centre(c, 0, c.w, y + (0 if roomy else 1), fit(s.topic, room), ink)
+    centre(c, 0, c.w, y + (1 if roomy else 0), session, T.dim if roomy else T.text)
     centred(c, y + 2, T.bg, lambda s: draw_chips(s, 0, 0, c.w - 8, _this_round(v), T))
 
 
@@ -91,21 +110,19 @@ def _on_the_stand(v: View) -> tuple[str, tuple | None]:
     return (thing.ranking[0] if kind == "vote" else thing.slot), moment
 
 
-def _counts(v: View, slot: str) -> tuple[int, int]:
-    """(charges still standing, charges thrown out)"""
-    out = {r.argument for r in v.s.rulings if r.slot == slot and r.ruling == "OVERRULED" and r.at <= v.now}
-    hits = v.s.hits_on(slot, v.now)
-    return sum(h.argument not in out for h in hits), sum(h.argument in out for h in hits)
-
-
-def _tilt(v: View, slot: str) -> float:
-    """-1 the charges weigh most .. 1 the idea does. Integrity is the weight, so the scale never lies."""
+def _weigh(v: View, slot: str) -> tuple[float, list[int], float]:
+    """(tilt, damage of each charge still standing, integrity). What an idea has lost weighs on the left and
+    what it has left weighs on the right, so the pan that is loaded more is the one that sinks."""
     level = v.s.concepts[slot].level(v.now)
-    return (level - 60) / 40 if level > 60 else (level - 60) / 60
+    out = {r.argument for r in v.s.rulings if r.slot == slot and r.ruling == "OVERRULED" and r.at <= v.now}
+    charges = [h.before - h.after for h in v.s.hits_on(slot, v.now) if h.argument not in out]
+    return (level - 50) / 50, charges, level
 
 
-def draw_scale(c: Canvas, y: int, h: int, tilt: float, now: float, counts: tuple[int, int] | None) -> None:
-    """A balance in pixels. Left pan: charges, crimson. Right pan: what still stands, gold."""
+def draw_scale(
+    c: Canvas, y: int, h: int, tilt: float, charges: list[int] | None = None, integrity: float = 0, now: float = 0.0
+) -> None:
+    """A balance in pixels. Left pan: the charges, crimson. Right pan: the idea's integrity, gold."""
     cx, top, foot = c.w // 2, y * 2 + 1, (y + h) * 2 - 1
     pan = min(7 if h > 7 else 4, c.w // 8)
     arm = min(25 if h > 7 else 14, c.w // 2 - pan - 1)
@@ -133,10 +150,20 @@ def draw_scale(c: Canvas, y: int, h: int, tilt: float, now: float, counts: tuple
             c.px(round(ax + px), round(ay + 1 + drop), color)
             if abs(px) < pan - 1:
                 c.px(round(ax + px), round(ay + 2 + drop), mix(color, T.bg, 0.4))
-        if counts:
-            for n in range(min(counts[0 if side < 0 else 1], pan)):
-                for px in (0, 1):
-                    c.px(round(ax - pan + 2 + n * 3 + px), round(ay + drop), T.damage_text if side < 0 else 0xF3DC8A)
+        if side < 0:
+            left = round(ax - pan) + 2
+            for damage in charges or ():
+                high = 3 if damage >= 40 else 2 if damage >= 20 else 1
+                for i in range(2 * high):
+                    if left + i % 2 < ax + pan - 1:
+                        c.px(left + i % 2, round(ay + drop) - i // 2, T.damage_text)
+                left += 3
+        else:
+            wide = 2 * pan - 3
+            for i in range(round(integrity / 100 * wide * 3)):  # a stack that shrinks with the bar below
+                inset = i // wide
+                if i % wide < wide - 2 * inset:
+                    c.px(round(ax - pan) + 2 + inset + i % wide, round(ay + drop) - inset, 0xF3DC8A)
 
 
 def _counsel(c: Canvas, y: int, v: View, roomy: bool) -> None:
@@ -148,7 +175,7 @@ def _counsel(c: Canvas, y: int, v: View, roomy: bool) -> None:
         x = 2 + i * w
         draw_emblem(c, x + (w - size) // 2, y, agent.id, agent.state, T, v.now, big=roomy)
         row = y + (6 if roomy else 3)
-        word, detail = doing(agent)
+        word, detail, _ = doing(agent, v)
         label = f"{NAMES[agent.id]} {word}"
         lx = x + (w - cells(label)) // 2
         c.text(c.text(lx, row, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD) + 1, row, word, T.text)
@@ -156,24 +183,26 @@ def _counsel(c: Canvas, y: int, v: View, roomy: bool) -> None:
         if agent.kind == "search":
             seen = [q for q in reversed(v.s.searches) if q.agent is agent.id][: 7 if roomy else 5]
             for k, search in enumerate(seen):
-                centre(c, x, w, row + 2 + k, quote(search, room), mix(T.text, T.bg, min(0.62, k * 0.2)))
+                centre(c, x, w, row + 2 + k, quote(search, room), faded(T.text, T.bg, min(0.6, k * 0.2)))
         else:
             for k, line in enumerate(tail(detail, room, 6 if roomy else 4)):
                 centre(c, x, w, row + 2 + k, line, T.text)
 
 
-def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
+def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool, closing: bool) -> int:
+    """The idea on trial. Returns the row under it."""
     now = v.now
     w = c.w - 2 * _rail_width(c) - (12 if roomy else 4)
     x = (c.w - w) // 2
     crowned = v.s.champion == concept.slot and v.s.crowned_by(now)
     dying = concept.dying(now)
     ink = GOLD if crowned else mix(T.text, T.damage_text, min(1, dying * 3))
-    plate = name_plate(concept.codename, w, 9 if roomy else 8)
-    if plate and dying < 1:
+    plate = name_plate(concept.called(v.now), w, 9 if roomy else 8)
+    depth = len(plate[2]) * (plate[0].rows + 1) * 2 if plate else 0
+    if plate and dying < DROPPED:
         font, _, lines = plate
-        depth = len(lines) * (font.rows + 1) * 2
-        sunk = int(max(0.0, dying - 0.3) / 0.7 * depth)  # the condemned drop through the floor of the stand
+        # The condemned drop through the floor of the stand, all at once.
+        sunk = int(max(0.0, (dying - FALL) / (DROPPED - FALL)) ** 2 * depth)
         for k, line in enumerate(lines):
             top = k * (font.rows + 1) * 2 + sunk
 
@@ -183,10 +212,11 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
             draw_banner(c, (c.w - banner_width(line, font)) // 2, y * 2 + top, line, shade, font)
         y += depth // 2
     else:
-        lines = wrap(concept.codename, w, 2)
+        lines = wrap(concept.called(v.now), w, 2)
+        rows = max(depth // 2, len(lines) + 2)
         for k, line in enumerate(lines):
-            centre(c, x, w, y + 1 + k, line, ink, attr=BOLD | (STRIKE if dying else 0))
-        y += len(lines) + 2
+            centre(c, x, w, y + rows - 1 - len(lines) + k, line, ink, attr=BOLD | (STRIKE if dying else 0))
+        y += rows
     level, was = concept.level(now), concept.level(now - DRAIN)
     # The plinth is the integrity: it wears away from both ends towards the axis.
     half = min(w, 72 if roomy else 44) // 2
@@ -197,18 +227,27 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool) -> None:
             c.px(px, y * 2, color)
             if i < half - 2:
                 c.px(px, y * 2 + 1, mix(color, T.bg, 0.55))
-    number = f"{concept.slot}   integrity {round(level)}"
-    centre(c, x, w, y + 1, number, T.damage_text if level < 45 else T.dim)
+    if concept.rebuilding(now):
+        centre(c, x, w, y + 1, rebuilt(concept), GOLD, attr=BOLD)
+    else:
+        number = f"{concept.slot}   integrity {round(level)}"
+        centre(c, x, w, y + 1, number, T.damage_text if level < 45 else T.dim)
     y += 3 if roomy else 2
+    if closing:
+        return y + (1 if roomy else 0)
     foot = c.h - (8 if roomy else 5)
-    text = concept.reason if concept.killed and concept.killed.at <= now else concept.one_liner
+    text, struck, left = concept.pitch(now)
     lines = wrap(text, min(w, 64), max(1, min(5, foot - y)))
     for k, line in enumerate(lines):
-        centre(c, x, w, y + k, line, T.text)
+        shown = line[: max(0, left)] + " " * (len(line) - max(0, left))  # typed in place, not re-centred
+        ink = T.damage_text if struck else T.dim if dying else T.text
+        centre(c, x, w, y + k, shown, ink, attr=STRIKE if struck else 0)
+        left -= len(line) + 1
     y += len(lines) + 1
-    if concept.mutated and concept.mutated.at <= now and concept.mutations and concept.alive:
-        for k, line in enumerate(wrap("Amended: " + concept.mutations[-1], min(w, 64), max(0, min(3, foot - y)))):
+    if concept.mutated and now - concept.mutated.at > 2.5 and concept.alive:
+        for k, line in enumerate(wrap(f"Changed: {concept.amendment}", min(w, 64), max(0, min(3, foot - y)))):
             centre(c, x, w, y + k, line, GOLD)
+    return y
 
 
 def _rail_width(c: Canvas) -> int:
@@ -218,9 +257,9 @@ def _rail_width(c: Canvas) -> int:
 def _rail_head(c: Canvas, x: int, y: int, w: int, agent: AgentId | None, role: str, v: View, roomy: bool, flip: bool):
     """Emblem on the outer edge, name and role beside it. Returns the first row for text."""
     size = 9 if roomy else 5
-    state = v.s.agents[agent].state if agent in v.s.agents else None
-    if state:
-        draw_emblem(c, x + w - size if flip else x, y, agent, state, T, v.now, big=roomy)
+    if agent in v.s.agents:
+        look = mood(v.s.agents[agent], v)
+        draw_emblem(c, x + w - size if flip else x, y, agent, look, T, v.now, big=roomy)
     row = y + (1 if roomy else 0)
     name, color = (NAMES[agent], T.agents[agent][0]) if agent else ("", T.text)
     if flip:
@@ -249,24 +288,30 @@ def _rails(c: Canvas, y: int, concept: Concept, moment, v: View, roomy: bool) ->
         row = _rail_head(c, rx, y, w, thing.examiner, "cross-examining", v, roomy, True)
         sustained = thing.ruling == "SUSTAINED"
         c.text(rx, row, f" {thing.ruling} ", T.text if sustained else T.bg, T.damage if sustained else GOLD, BOLD)
-        row = _paragraph(c, rx, row + 1, w, foot - 1, thing.reason, T.text)
+        c.text(rx, row + 1, outcome(thing), T.text, attr=BOLD)
+        row = _paragraph(c, rx, row + 2, w, foot - 1, thing.reason, T.text)
         if thing.exhibit and row < foot:
             _exhibit(c, rx, row, w, "B", thing.exhibit)
     elif kind == "vote":
         row = _rail_head(c, lx, y, w, thing.voter, "casting a ballot", v, roomy, False)
         _paragraph(c, lx, row, w, foot, thing.rationale, T.text)
         _ballots(c, rx, y, w, v)
-    elif kind in ("crown", "kill", "mutation"):
-        if kind == "crown":
-            _ballots(c, rx, y, w, v)
-            c.text(lx, y + 1, "Judgement", GOLD, attr=BOLD)
-            _paragraph(c, lx, y + 2, w, foot, f"{thing.codename} wins, decided by {v.s.decided_by}.", T.text)
-        else:
-            word = "Withdrawn" if kind == "kill" else "Amended"
-            c.text(lx, y + 1, word, T.damage_text if kind == "kill" else GOLD, attr=BOLD)
-            words = "Its own author gave it up." if kind == "kill" else " ".join(thing.mutations)
-            _paragraph(c, lx, y + 2, w, foot, words, T.text)
-            _record(c, rx, y, w, foot, concept, None, v)
+    elif kind == "crown":
+        c.text(lx, y + 1, fit(f"{thing.codename} prevails", w), GOLD, attr=BOLD)
+        row = _paragraph(c, lx, y + 2, w, foot - 4, why(v), T.text)
+        draw_votes(c, lx, row, w, v, T)
+        _ballots(c, rx, y, w, v)
+    elif kind == "kill":
+        c.text(lx, y + 1, GAVE_UP, T.damage_text, attr=BOLD)
+        _paragraph(c, lx, y + 2, w, foot, thing.reason, T.text)
+        _record(c, rx, y, w, foot, concept, None, v)
+    elif kind == "mutation":
+        c.text(lx, y + 1, rebuilt(thing), GOLD, attr=BOLD)
+        row = y + 2
+        for change in thing.changes:
+            if row < foot:
+                row = _paragraph(c, lx, row, w, foot, change.words, T.dim if change.rejected else T.text)
+        _record(c, rx, y, w, foot, concept, None, v)
 
 
 def _paragraph(c: Canvas, x: int, y: int, w: int, foot: int, text: str, color: int) -> int:
@@ -282,7 +327,7 @@ def _exhibit(c: Canvas, x: int, y: int, w: int, letter: str, url: str) -> None:
 
 
 def _charge(c: Canvas, x: int, y: int, w: int, foot: int, tag: str, severity: str, argument: str, urls, fix: str) -> None:
-    end = c.text(x, y, f" {tag} ", T.text, T.damage, BOLD)
+    end = c.text(x, y, f" {tag.upper()} ", T.text, T.damage, BOLD)
     c.text(end + 1, y, severity, T.damage_text)
     keep = min(len(urls), 3)
     row = _paragraph(c, x, y + 1, w, foot - keep, argument, T.text)
@@ -308,7 +353,7 @@ def _record(c: Canvas, x: int, y: int, w: int, foot: int, concept: Concept, curr
         if row + 2 >= foot:
             return
         end = c.text(x, row, GLYPHS[hit.agent] + " ", T.agents[hit.agent][0]) if hit.agent else x
-        c.text(end, row, hit.tag.lower(), T.damage_text)
+        c.text(end, row, hit.tag, T.damage_text)
         row = _paragraph(c, x, row + 1, w, min(foot, row + 5), hit.argument, T.dim)
 
 
@@ -319,7 +364,7 @@ def _ballots(c: Canvas, x: int, y: int, w: int, v: View) -> None:
         if not concept.alive:
             continue
         won = v.s.champion == concept.slot and v.s.crowned_by(v.now)
-        c.text(x, row, fit(f"{concept.slot} {concept.codename}", w), GOLD if won else T.text, attr=BOLD if won else 0)
+        c.text(x, row, fit(f"{concept.slot} {concept.called(v.now)}", w), GOLD if won else T.text, attr=BOLD if won else 0)
         draw_places(c, x + 2, row + 1, concept.slot, v, T)
         row += 3
 
@@ -339,11 +384,25 @@ def _docket(c: Canvas, y: int, slot: str, v: View, roomy: bool) -> None:
         if here:
             for k in range(w):
                 c.text(x + k, y, "━", GOLD)
-        name = fit(f"{concept.slot} {concept.codename}", w - 2)
-        color = T.text if here else mix(T.dim, T.bg, 0.25) if gone else T.dim
+        name = fit(f"{concept.slot} {concept.called(v.now)}", w - 2)
+        color = T.text if here else faded(T.dim, T.bg, 0.25) if gone else T.dim
         centre(c, x, w, y + 1, name, color, attr=(BOLD if here else 0) | (STRIKE if gone else 0))
-        note = "withdrawn" if gone else "on the stand" if here else "next" if concept.slot == coming else str(concept.integrity)
-        centre(c, x, w, y + 2, note, GOLD if here or note == "next" else mix(T.dim, T.bg, 0.25))
+        if concept.slot == v.s.champion and v.s.crowned_by(v.now):
+            note = "prevails"
+        elif gone:
+            note = "given up"
+        elif here:
+            note = "on the stand"
+        else:
+            note = "next" if concept.slot == coming else str(round(concept.level(v.now)))
+        centre(c, x, w, y + 2, note, GOLD if here or note == "next" else faded(T.dim, T.bg, 0.25))
+
+
+def outcome(ruling: RulingShown) -> str:
+    """What the ruling did, in plain words."""
+    verb = "stands" if ruling.ruling == "SUSTAINED" else "falls"
+    change = f", {'+' if ruling.delta > 0 else '−'}{abs(ruling.delta)}" if ruling.delta else ""
+    return f"the attack {verb}{change}"
 
 
 def _stamp(c: Canvas, y: int, v: View, roomy: bool) -> None:
@@ -366,10 +425,6 @@ def _stamp(c: Canvas, y: int, v: View, roomy: bool) -> None:
     band = Canvas(c.w, rows + 2 * grown)
     band.clear(mix(ground, 0xFFFFFF, slam * 0.6))
     width = banner_width(ruling.ruling, BIG, scale)
-    draw_banner(band, (c.w - width) // 2 + shake, band.h - BIG.height * scale // 2 - (scale % 2), ruling.ruling, ink, BIG, scale)
-    for row in range(band.h):
-        at = top - grown + row
-        if not 0 <= at < c.h:
-            continue
-        for lo, hi in ((0, c.w // 2 - opened), (c.w // 2 + opened, c.w)) if opened else ((0, c.w),):
-            c.paste(band, row, lo, hi, lo, at)
+    draw_banner(band, (c.w - width) // 2 + shake, band.h - BIG.height * scale // 2 - 2, ruling.ruling, ink, BIG, scale)
+    centre(band, shake, c.w, band.h // 2 + (4 if roomy else 2), outcome(ruling), ink, attr=BOLD)
+    lay_band(c, band, top - grown, opened)

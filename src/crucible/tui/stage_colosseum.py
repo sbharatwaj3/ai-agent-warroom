@@ -6,29 +6,32 @@ from math import cos, sin
 
 from crucible.contracts import ArenaMode
 
-from .arena_canvas import BOLD, STRIKE, Canvas, mix
+from .arena_canvas import BOLD, STRIKE, Canvas, faded, legible, mix
+from .colosseum_end import MARGIN, draw_glory, draw_pit
 from .icons import draw_emblem
 from .lettering import BIG, SMALL, banner_width, draw_banner
 from .state import DRAIN, TRAVEL, Concept, Hit, ease
 from .text import fit, tail, wrap
 from .theme import GLYPHS, NAMES, THEMES, View
 from .widgets import (
-    centre,
     centred,
     doing,
     draw_chips,
     draw_directives,
     draw_moment,
+    draw_pitch,
     draw_places,
     flags,
+    mood,
     quote,
+    rebuilt,
     right,
 )
 
 T = THEMES[ArenaMode.COLOSSEUM]
 SUN, PINK, BONE = T.accent, 0xFF2E88, T.text
-PIT = 0x0B0520
 CLIMB = 0.9  # seconds a winner's line needs to light up
+REBUILD = 2.6  # seconds a survivor spends on the floor being rebuilt before it climbs
 
 
 def moving(v: View) -> bool:
@@ -42,7 +45,7 @@ class Plan:
     def __init__(self, c: Canvas, late: float = 0.0):
         """`late` 0..1: once the final three are seated the view tilts up and the floor leaves the screen."""
         self.roomy = c.w >= 130 and c.h >= 36
-        self.m = 3 if self.roomy else 1
+        self.m = MARGIN
         self.corner = 6 if self.roomy else 4  # agents
         self.pit = c.h - (6 if self.roomy else 4)
         self.moment = self.pit - (5 if self.roomy else 4)
@@ -50,8 +53,8 @@ class Plan:
         away = round(late * self.card_h)
         self.cards = self.moment - self.card_h - (1 if self.roomy else 0) + away
         self.crown = self.corner + (4 if self.roomy else 2)
-        self.width = c.w - 2 * self.m + 1
-        self.lane = self.width // 6
+        self.lane = (c.w - 2 * self.m + 1) // 6
+        self.left = (c.w + 1 - 6 * self.lane) // 2  # what does not divide by six goes to the margins
         self.semi_w = 2 * self.lane - (6 if self.roomy else 2)
         self.low = self.cards - 2  # the trunk above the fighters
         self.semi_h = (5 if self.roomy else 3) + round(late * 4)
@@ -61,14 +64,17 @@ class Plan:
 
     def fighter(self, slot: str) -> int:
         """Centre column of a fighter."""
-        return self.m + "αβγδεζ".index(slot) * self.width // 6 + self.lane // 2
+        return self.left + "αβγδεζ".index(slot) * self.lane + self.lane // 2
 
     def semi(self, j: int) -> int:
-        return self.cx + (j - 1) * self.width // 3
+        return self.cx + (j - 1) * 2 * self.lane
 
 
 def draw(c: Canvas, v: View) -> None:
     c.clear(T.bg)
+    if v.s.crowned_by(v.now) and v.now >= v.s.crowned.at + CLIMB:
+        draw_glory(c, v, v.now - v.s.crowned.at - CLIMB)
+        return
     p = Plan(c, _tilt(v))
     _marquee(c, p, v)
     fighters = v.s.visible(v.now)
@@ -84,9 +90,9 @@ def draw(c: Canvas, v: View) -> None:
         for hit in v.s.flying(v.now, 1.4):
             _strike(c, p, hit, v)
         for concept in v.s.graveyard():
-            _shatter(c, p, concept, v.now)
+            _shatter(c, p, concept, v)
         draw_moment(c, p.m, p.moment, c.w - 2 * p.m, 4 if p.roomy else 3, v, T)
-        _pit(c, p, v)
+        draw_pit(c, p.pit, 4 if p.roomy else 3, p.left, p.lane, v)
         _knockout(c, p, v)
     _fanfare(c, p, v)
     rules = 0 if p.roomy else 46  # the narrow cabinet lights its rules on the bottom rail
@@ -100,27 +106,22 @@ def _tilt(v: View) -> float:
     if not seated or any(_advanced(k, v) < 1 for k in seated) or any(not k.fallen(v.now) for k in v.s.graveyard()):
         return 0.0
     ready = max([v.s.round_at if v.s.round_index == 4 else 0.0, *(k.mutated.at for k in seated if k.mutated)])
-    return ease((v.now - ready - CLIMB - 0.3) / 0.7)
+    return ease((v.now - ready - REBUILD - CLIMB - 0.3) / 0.7)
 
 
 def _marquee(c: Canvas, p: Plan, v: View) -> None:
     """Round and clock in cabinet letters, the topic under them."""
     s = v.s
     top = 1 if p.roomy else 0
-    clock_w = banner_width(v.clock, SMALL)
-    draw_banner(c, c.w - p.m - clock_w, top * 2, v.clock, BONE, SMALL)
+    right(c, c.w - p.m, top, v.clock, BONE, attr=BOLD)
     number = f"ROUND {s.round_index}" if s.round_index else "READY"
     title = s.round_title
-    room = c.w - 2 * p.m - clock_w - 4
+    room = c.w - 2 * p.m - 9
     lead = banner_width(number, SMALL)
-    whole = lead + 6 + (banner_width(title, SMALL) or 999)
-    if title and whole <= room:
-        draw_banner(c, p.m, top * 2, number, PINK, SMALL)
+    draw_banner(c, p.m, top * 2, number, PINK, SMALL)
+    if title and lead + 5 + (banner_width(title, SMALL) or 999) <= room:
         draw_banner(c, p.m + lead + 5, top * 2, title, SUN, SMALL)
-    elif title and (banner_width(title, SMALL) or 999) <= room:
-        draw_banner(c, p.m, top * 2, title, SUN, SMALL)
     else:
-        draw_banner(c, p.m, top * 2, number, SUN, SMALL)
         c.text(p.m + lead + 3, top + 1, fit(title, room - lead - 3), SUN, attr=BOLD)
     y = top + 3
     x = c.text(p.m, y, flags(v), PINK, attr=BOLD) + (2 if flags(v) else 0)
@@ -136,12 +137,12 @@ def _corners(c: Canvas, p: Plan, v: View) -> None:
         x = p.m + i * w
         tx = x + 7 if p.roomy else x
         if p.roomy:
-            draw_emblem(c, x, p.corner, agent.id, agent.state, T, v.now, big=False)
-        word, detail = doing(agent)
+            draw_emblem(c, x, p.corner, agent.id, mood(agent, v), T, v.now, big=False)
+        word, detail, lit = doing(agent, v)
         room = x + w - tx - 2
         end = c.text(tx, p.corner, NAMES[agent.id] if p.roomy else f"{GLYPHS[agent.id]} {NAMES[agent.id]}", T.agents[agent.id][0], attr=BOLD)
-        c.text(end + 1, p.corner, fit(word, room - (end - tx) - 1), T.text if agent.working else T.dim)
-        lines = (quote(agent.look_up, room),) if agent.kind == "search" else tail(detail, room, 2 if p.roomy else 1)
+        c.text(end + 1, p.corner, fit(word, room - (end - tx) - 1), T.text if lit else T.dim)
+        lines = (quote(agent.look_up, room),) if agent.kind == "search" and detail else tail(detail, room, 2 if p.roomy else 1)
         for k, line in enumerate(lines):
             c.text(tx, p.corner + 1 + k, line, T.dim)
 
@@ -154,7 +155,7 @@ def _training(c: Canvas, p: Plan, v: View) -> None:
     for i, agent in enumerate(v.s.agents.values()):
         x = p.m + i * w
         draw_emblem(c, x, y, agent.id, agent.state, T, v.now, big=p.roomy)
-        word, detail = doing(agent)
+        word, detail, _ = doing(agent, v)
         tx, room = x + size + 2, w - size - 4
         end = c.text(tx, y, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD)
         c.text(end + 1, y, word, T.text)
@@ -162,7 +163,7 @@ def _training(c: Canvas, p: Plan, v: View) -> None:
         if agent.kind == "search":
             seen = [q for q in reversed(v.s.searches) if q.agent is agent.id][:rows]
             for k, search in enumerate(seen):
-                c.text(tx, y + 1 + k, quote(search, room), mix(T.text, T.bg, min(0.6, k * 0.12)))
+                c.text(tx, y + 1 + k, quote(search, room), faded(T.text, T.bg, min(0.6, k * 0.12)))
         else:
             for k, line in enumerate(tail(detail, room, rows)):
                 c.text(tx, y + 1 + k, line, T.text)
@@ -208,7 +209,7 @@ def _survivors(v: View) -> list[Concept]:
 def _advanced(concept: Concept, v: View) -> float:
     """0..1 along the climb from the floor to the semi-final seat."""
     if concept.mutated:
-        return ease((v.now - concept.mutated.at) / CLIMB)
+        return ease((v.now - concept.mutated.at - REBUILD) / CLIMB)
     return ease((v.now - v.s.round_at) / CLIMB) if v.s.round_index >= 4 else 0.0
 
 
@@ -230,30 +231,6 @@ def _tree(c: Canvas, p: Plan, v: View) -> None:
         if concept.slot == v.s.champion and v.s.crowned_by(v.now):
             climb = ease((v.now - v.s.crowned.at) / CLIMB)
             _run(c, [(seat, p.semis * 2 - 1), (seat, high), (p.cx, high), (p.cx, crown)], SUN, climb)
-    if v.s.crowned_by(v.now) and v.now > v.s.crowned.at + CLIMB:
-        _winner(c, p, v)
-
-
-def _winner(c: Canvas, p: Plan, v: View) -> None:
-    name = v.s.concepts[v.s.champion].codename
-    age = v.now - v.s.crowned.at - CLIMB
-    if age < 1.8:
-        for i in range(48):
-            angle, speed = i * 2.399, 14 + (i * 13) % 30
-            px = p.cx + cos(angle) * (24 + speed * age)
-            py = p.crown * 2 + 3 + sin(angle) * speed * age * 0.6 + 9 * age * age
-            if p.crown * 2 <= py < p.moment * 2:  # it never falls across the words
-                c.spark(int(px), int(py), (SUN, PINK, BONE)[i % 3], 1 - age / 1.8)
-    font = BIG if (banner_width(name, BIG) or 999) <= c.w - 8 else SMALL
-    width = banner_width(name, font)
-    if width and width <= c.w - 8 and p.roomy:
-        x = p.cx - width // 2
-        for i in range((width + 6) * (font.height + 2)):
-            c.px(x - 3 + i % (width + 6), p.crown * 2 + i // (width + 6), SUN)
-        draw_banner(c, x, p.crown * 2 + 1, name, T.bg, font)
-    else:
-        label = f"  {fit(name, c.w - 8)}  "
-        centre(c, 0, c.w, p.crown, label, T.bg, SUN, BOLD)
 
 
 def _health(c: Canvas, x: int, y_px: int, w: int, rows: int, concept: Concept, v: View) -> None:
@@ -279,29 +256,31 @@ def _fighter(c: Canvas, p: Plan, concept: Concept, v: View) -> None:
         return  # the seat above shows it now
     hits = v.s.hits_on(concept.slot, now)
     fresh = max(0.0, 1 - (now - hits[-1].lands) / 1.5) if hits else 0.0
+    dying = concept.dying(now) > 0
     ground = mix(T.raised, T.stamp, fresh * 0.6)
-    shake = round(2 * sin(now * 60) * max(0.0, fresh * 2 - 1.2))
-    x += shake
+    if hits and now - hits[-1].lands < 0.25:
+        x += round(2 * sin(now * 60))
     c.fill(x, p.cards, w, p.card_h, ground)
-    _health(c, x + 1, p.cards * 2 + 1, w - 2, 3 if p.roomy else 2, concept, v)
-    y = p.cards + 2
-    c.text(x + 1, y, concept.slot, SUN, attr=BOLD)
-    lines = wrap(concept.codename, w - 4, 2)
-    for k, line in enumerate(lines):
-        c.text(x + 3, y + k, line, BONE, attr=BOLD)
-    y += len(lines)
-    last = p.cards + p.card_h - 1
     level = concept.level(now)
-    right(c, x + w - 1, last, str(round(level)), T.damage_text if level < 35 else BONE, attr=BOLD)
-    if not p.roomy and hits:  # too narrow for both: the verdict matters more than the pitch
-        for k, line in enumerate(wrap(hits[-1].tag.lower(), w - 4, last - y)):
-            c.text(x + 3, y + k, line, mix(T.damage_text, BONE, fresh))
-        return
-    rows = last - y
-    for k, line in enumerate(wrap(concept.one_liner, w - 4, max(0, rows))):
-        c.text(x + 3, y + k, line, mix(T.dim, BONE, 0.25 + 0.5 * fresh))
-    if hits:
-        c.text(x + 3, last, fit(hits[-1].tag.lower(), w - 8), mix(T.damage_text, BONE, fresh))
+    score, ink = str(round(level)), legible(T.damage_text if level < 35 else BONE, ground, 4.5)
+    last = p.cards + p.card_h - 1
+    if p.roomy:
+        _health(c, x + 1, p.cards * 2 + 1, w - 2, 3, concept, v)
+        right(c, x + w - 1, last, score, ink, attr=BOLD)
+    else:  # the score shares the bar's row, so the card can keep its pitch
+        _health(c, x + 1, p.cards * 2, w - 6, 2, concept, v)
+        right(c, x + w - 1, p.cards, score, ink, attr=BOLD)
+    y = p.cards + (2 if p.roomy else 1)
+    c.text(x + 1, y, concept.slot, SUN, attr=BOLD)
+    lines = wrap(concept.called(v.now), w - 4, 2)
+    for k, line in enumerate(lines):
+        c.text(x + 3, y + k, line, BONE, attr=BOLD | (STRIKE if dying else 0))
+    y += len(lines)
+    draw_pitch(c, x + 3, y, w - 4, last - y, concept, v, T, legible(mix(T.dim, BONE, 0.25 + 0.5 * fresh), ground, 4.5))
+    if concept.mutated and concept.mutated.at <= now:
+        c.text(x + 3, last, rebuilt(concept), SUN, attr=BOLD)
+    elif hits:
+        c.text(x + 3, last, fit(hits[-1].tag, w - 4 - (4 if p.roomy else 0)), legible(T.damage_text, ground, 4.5))
 
 
 def _semis(c: Canvas, p: Plan, v: View) -> None:
@@ -309,25 +288,22 @@ def _semis(c: Canvas, p: Plan, v: View) -> None:
         if _advanced(concept, v) < 1:
             continue
         x, w = p.semi(j) - p.semi_w // 2, p.semi_w
-        champion = concept.slot == v.s.champion and v.s.crowned_by(v.now)
-        beaten = v.s.crowned_by(v.now) and not champion
         c.fill(x, p.semis, w, p.semi_h, T.raised)
         _health(c, x + 1, p.semis * 2 + (1 if p.roomy else 0), w - 2, 2 if p.roomy else 1, concept, v)
         y = p.semis + (2 if p.roomy else 1)
         c.text(x + 1, y, concept.slot, SUN, attr=BOLD)
-        c.text(x + 3, y, fit(concept.codename, w - 8), T.dim if beaten else BONE, attr=BOLD)
+        c.text(x + 3, y, fit(concept.called(v.now), w - 8), BONE, attr=BOLD)
         right(c, x + w - 1, y, str(round(concept.level(v.now))), BONE, attr=BOLD)
         if v.s.votes:
             draw_places(c, x + 3, y + 1, concept.slot, v, T)
-        elif concept.mutations:
-            c.text(x + 3, y + 1, fit(concept.mutations[-1], w - 4), SUN)
+        else:
+            c.text(x + 3, y + 1, rebuilt(concept) if concept.mutated else "Unchanged", SUN)
         rows = p.semis + p.semi_h - y - 2
         lines = wrap(concept.one_liner, w - 4, min(rows, 4 if p.roomy else 3))
         for k, line in enumerate(lines):
-            c.text(x + 3, y + 2 + k, line, T.dim if beaten else mix(T.dim, BONE, 0.5))
-        if concept.mutations and v.s.votes and rows - len(lines) > 0:
-            for k, line in enumerate(wrap("Now: " + concept.mutations[-1], w - 4, rows - len(lines))):
-                c.text(x + 3, y + 2 + len(lines) + k, line, mix(SUN, T.raised, 0.4) if beaten else SUN)
+            c.text(x + 3, y + 2 + k, line, mix(T.dim, BONE, 0.5))
+        for k, line in enumerate(wrap(concept.amendment, w - 4, max(0, rows - len(lines)))):
+            c.text(x + 3, y + 2 + len(lines) + k, line, SUN)
 
 
 def _strike(c: Canvas, p: Plan, hit: Hit, v: View) -> None:
@@ -351,16 +327,16 @@ def _strike(c: Canvas, p: Plan, hit: Hit, v: View) -> None:
     if age < 1.3:
         number = f"-{hit.before - hit.after}"
         width = banner_width(number, SMALL)
-        rise = int(ease(age / 0.4) * 5)
+        rise = int(ease(age / 0.4) * 2)
         seed = sum(map(ord, hit.id))
         for i in range(20):
             angle = -0.2 - (seed + i * 2.399) % 2.7
             speed = 10 + (i * 11 + seed) % 22
             px, py = end + cos(angle) * speed * age, p.cards * 2 + sin(angle) * speed * age + 26 * age * age
             c.spark(int(px), int(py), (SUN, light, 0xFFFFFF)[i % 3], max(0.0, 1 - age / 1.0))
-    _shout(c, p, hit.tag, age, PINK)
+    _shout(c, p, hit.tag.upper(), age, PINK)
     if age < 1.3:
-        draw_banner(c, max(1, end - width // 2), p.cards * 2 - 5 - rise, number, T.damage_text, SMALL)
+        draw_banner(c, max(1, end - width // 2), p.cards * 2 - 4 - rise, number, T.damage_text, SMALL)
 
 
 def _shout(c: Canvas, p: Plan, words: str, age: float, color: int) -> None:
@@ -395,14 +371,14 @@ def _knockout(c: Canvas, p: Plan, v: View) -> None:
         draw_banner(c, x, y, "K.O.", 0xFFFFFF if age < 0.1 else SUN, BIG, scale)
 
 
-def _shatter(c: Canvas, p: Plan, concept: Concept, now: float) -> None:
+def _shatter(c: Canvas, p: Plan, concept: Concept, v: View) -> None:
     """The card's own letters come loose and fall into the pit."""
-    age = now - concept.killed_at - 0.42
+    age = v.now - concept.killed_at - 0.42
     if not 0 <= age < 1.3:
         return
     x = p.fighter(concept.slot) - p.lane // 2 + 3
     w = p.lane - 5
-    rows = (*wrap(concept.codename, w, 2), *wrap(concept.one_liner, w, 4))
+    rows = (*wrap(concept.called(v.now), w, 2), *wrap(concept.one_liner, w, 4))
     for r, line in enumerate(rows):
         for i, char in enumerate(line):
             if char == " ":
@@ -411,26 +387,8 @@ def _shatter(c: Canvas, p: Plan, concept: Concept, now: float) -> None:
             fall = 20 * max(0.0, age - seed / 60) ** 2
             py = p.cards + 2 + r + fall
             px = x + i + (seed - 11) * age * 0.35
-            if py < p.pit + 3:
+            if py < p.moment or p.pit - 1 <= py < p.pit + 1:  # never across the words
                 c.text(int(px), int(py), char, mix(BONE if r < 2 else T.dim, PINK, age), attr=BOLD if r < 2 else 0)
-
-
-def _pit(c: Canvas, p: Plan, v: View) -> None:
-    """The fallen lie where they fell, with the reason."""
-    fallen = [k for k in v.s.graveyard() if k.fallen(v.now)]
-    rows = 4 if p.roomy else 3
-    c.fill(0, p.pit, c.w, rows, PIT)
-    for x in range(c.w):  # a ragged edge
-        if (x * 7 + x // 3) % 5 < 3:
-            c.px(x, p.pit * 2, T.bg)
-    if not fallen:
-        return
-    for concept in fallen:
-        x = p.fighter(concept.slot) - p.lane // 2 + 1
-        w = p.lane - 2
-        c.text(x, p.pit + 1, fit(f"{concept.slot} {concept.codename}", w), T.dim, attr=STRIKE)
-        for k, line in enumerate(wrap(concept.reason, w, rows - 2)):
-            c.text(x, p.pit + 2 + k, line, mix(T.dim, PIT, 0.35))
 
 
 def _fanfare(c: Canvas, p: Plan, v: View) -> None:

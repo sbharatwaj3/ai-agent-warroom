@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 
 from textual.app import App
 from textual.theme import Theme as TextualTheme
-from textual.worker import Worker, WorkerCancelled, WorkerFailed
+from textual.worker import Worker
 
 from crucible.contracts import ArenaEvent, ArenaMode, IdeationBrief, ReplayPort, RunSession
 
@@ -17,6 +18,7 @@ from .reveal import RevealScreen
 from .screens import ArenaScreen, QuitScreen
 from .state import ArenaState
 from .theme import THEMES, View
+from .widgets import WhisperBar
 
 
 def _textual_theme(mode: ArenaMode) -> TextualTheme:
@@ -60,7 +62,9 @@ class WarRoomApp(App):
         self.state = self._live = ArenaState()  # what is on show; the reel shows a second state
         self.events: list[ArenaEvent] = []
         self.reel: Reel | None = None
-        self._run: Worker | None = None
+        self.reveal_waits = False  # the winner is known, but somebody is in the middle of a sentence
+        self._run: asyncio.Task | None = None
+        self._stop: asyncio.Task | None = None
         self._reel_run: Worker | None = None
 
     # --- what the screens ask ---------------------------------------------------------------------
@@ -99,7 +103,7 @@ class WarRoomApp(App):
     def _begin(self) -> None:
         self.set_mode(self.session.mode)
         self.push_screen(ArenaScreen())
-        self._run = self.run_worker(self._drive(), group="run", exit_on_error=False)
+        self._run = asyncio.create_task(self._drive())  # not a Textual worker: only we may cancel it, and once
 
     async def _drive(self) -> None:
         try:
@@ -116,6 +120,8 @@ class WarRoomApp(App):
 
     async def event_sink(self, event: ArenaEvent) -> None:
         """The callback for `session.run`."""
+        if event.event_type == "run_started":
+            self.events.clear()
         self.events.append(event)
         self._take(event, self._live)
 
@@ -132,8 +138,12 @@ class WarRoomApp(App):
 
     def _react(self, event: ArenaEvent, state: ArenaState) -> None:
         if event.event_type == "champion_unmasked":
-            self.show_reveal()
-        elif event.event_type == "run_error" and not state.fatal and event.agent is None:
+            typing = self.focused if isinstance(self.focused, WhisperBar) else None
+            if typing and typing.value:
+                self.reveal_waits = True
+            else:
+                self.show_reveal()
+        elif event.event_type == "run_error" and not state.fatal:
             self.notify(event.summary, severity="warning", markup=False)
         if wake := getattr(self.screen, "wake", None):
             wake()
@@ -158,6 +168,11 @@ class WarRoomApp(App):
         while not isinstance(self.screen, ArenaScreen):
             self.pop_screen()
 
+    def release_reveal(self) -> None:
+        if self.reveal_waits:
+            self.reveal_waits = False
+            self.show_reveal()
+
     def show_reveal(self, again: bool = False) -> None:
         """The unmask plays once; opened again it goes straight to the page."""
         self.back_to_arena()
@@ -172,28 +187,34 @@ class WarRoomApp(App):
         self._reel_run = self.run_worker(self.reel.run(self._reel_sink), group="reel", exit_on_error=False)
         self.tick()
 
+    @property
+    def stopping(self) -> bool:
+        return self._stop is not None
+
     async def action_quit(self) -> None:
-        live = self._run and self._run.is_running and self.session.replay is None and not self._live.finished
+        if self.stopping:
+            return
+        live = self._run and not self._run.done() and self.session.replay is None and not self._live.finished
         if live and not isinstance(self.screen, QuitScreen):
             self.push_screen(QuitScreen())
         else:
-            await self.leave()
+            self.run_worker(self.leave(), exit_on_error=False)
 
     async def leave(self) -> None:
-        await self._stop_run()
+        await self._stopped()
         self.exit()
 
+    async def _stopped(self) -> None:
+        """Cancel the session once and wait for it, however many times this is asked and whoever gives up
+        waiting, so that no child CLI outlives the window."""
+        if self._stop is None:
+            self._stop = asyncio.create_task(self._stop_run())
+        await asyncio.shield(self._stop)
+
     async def _stop_run(self) -> None:
-        """Cancel the session and wait for it, so that no child CLI outlives the window."""
-        run, self._run = self._run, None
-        if run is None:
-            return
-        if not run.is_cancelled:  # a second cancel would interrupt the clean-up we are waiting for
-            run.cancel()
-        try:
-            await run.wait()
-        except (WorkerCancelled, WorkerFailed):
-            pass
+        if self._run:
+            self._run.cancel()
+            await asyncio.gather(self._run, return_exceptions=True)
 
     async def on_unmount(self) -> None:
-        await self._stop_run()
+        await self._stopped()
