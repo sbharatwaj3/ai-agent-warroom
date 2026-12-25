@@ -9,10 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import sin
 
-from crucible.contracts import AgentId, AgentVisualState, ArenaMode
+from crucible.contracts import AgentId, ArenaMode
 
 from .arena_canvas import BOLD, Canvas, contrast, mix
-from .icons import draw_emblem
+from .icons import WIDTH, stamp
 from .lettering import BIG, SMALL, Font, banner_width, draw_banner, name_plate
 from .melt import draw_melt
 from .state import TYPING, Change, Hit, ease
@@ -104,7 +104,7 @@ def _who(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, now: fl
     if age > 1.2:
         shown = ease((age - 1.2) / 0.5)
         for agent, x in seats.items():
-            _emblem(c, x, row, agent, t, mix(t.bg, _neutral(t), shown))
+            stamp(c, x, row, agent, t, mix(t.bg, _neutral(t), shown), 0.0)
         x = left if left is not None else (c.w - 13) // 2
         c.text(x, row + 6, "Who wrote it?", mix(t.bg, t.text, shown), attr=BOLD)
 
@@ -123,22 +123,9 @@ def _neutral(t: Theme) -> int:
 
 def _seats(c: Canvas, story: Story, left: int | None, roomy: bool) -> dict[AgentId, int]:
     step = 22 if roomy else 18
-    width = step * (len(story.agents) - 1) + 9
+    width = step * (len(story.agents) - 1) + WIDTH[True]
     first = left if left is not None else (c.w - width) // 2
     return {agent: first + i * step for i, agent in enumerate(story.agents)}
-
-
-def _emblem(c: Canvas, x: int, y: int, agent: AgentId, t: Theme, color: int, scale: int = 1) -> None:
-    """An emblem in one flat colour, at any whole scale."""
-    tile = Canvas(9, 5)
-    tile.clear(0)
-    draw_emblem(tile, 0, 0, agent, AgentVisualState.DONE, t, 0.0)
-    for py in range(10):
-        for px in range(9):
-            k = (py >> 1) * 9 + px
-            if tile.ch[k] == "▀" and (tile.bg[k] if py & 1 else tile.fg[k]):
-                for i in range(scale * scale):
-                    c.px(x + px * scale + i % scale, y * 2 + py * scale + i // scale, color)
 
 
 def _pour(c: Canvas, t: Theme, plate: Plate, age: float, now: float, story: Story) -> None:
@@ -269,11 +256,12 @@ def _author(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, room
     y_from, y_to = _stand(c, mode, story, roomy)[2], (7 if roomy else 5)
     for agent, x in seats.items():
         if agent is not story.author and out < 1:
-            _emblem(c, x, y_from, agent, t, mix(_neutral(t), t.bg, out))
+            stamp(c, x, y_from, agent, t, mix(_neutral(t), t.bg, out), 0.0)
     scale = 1 if grow < 0.5 else 2
-    centre_x = seats[story.author] + 4.5 + (c.w / 2 - seats[story.author] - 4.5) * grow
+    half = WIDTH[True] / 2
+    centre_x = seats[story.author] + half + (c.w / 2 - seats[story.author] - half) * grow
     y = y_from + (y_to - y_from) * grow
-    _emblem(c, round(centre_x - 4.5 * scale), round(y), story.author, t, mix(_neutral(t), color, out), scale)
+    stamp(c, round(centre_x - half * scale), round(y), story.author, t, _neutral(t), out, scale)
     if age < 0.9:
         return
     size = 3 if roomy else 2

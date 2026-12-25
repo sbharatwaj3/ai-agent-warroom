@@ -1815,7 +1815,7 @@ async def test_a_run_survives_everyone_failing_after_round_1(arena):
     assert "Assembled from the pitch" in text and result.champion.hard_technical_spine in text
     assert "Offline" not in text
     named = [e.agent for e in a.of("run_error", round_kind=RoundKind.SYNTHESIS) if e.agent]
-    assert sorted(named) == sorted(AgentId)  # named only once the masks are off
+    assert sorted(named) == sorted(FAMILIES)  # named only once the masks are off
 
 
 async def test_an_engine_bug_ends_the_run_with_a_message(arena, store):

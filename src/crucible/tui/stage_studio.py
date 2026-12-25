@@ -10,7 +10,20 @@ from .state import Concept
 from .studio_end import draw_page
 from .text import cells, fit, short_url, tail, wrap
 from .theme import NAMES, THEMES, View
-from .widgets import GAVE_UP, LIT, ORDINALS, PLACES, YOURS, doing, draw_pitch, flags, quote, rebuilt, right
+from .widgets import (
+    GAVE_UP,
+    LIT,
+    ORDINALS,
+    PLACES,
+    YOURS,
+    doing,
+    draw_pitch,
+    flags,
+    quote,
+    rebuilt,
+    right,
+    versioned,
+)
 
 T = THEMES[ArenaMode.STUDIO]
 INK, GRAPHITE, RED = T.text, T.dim, T.damage
@@ -91,7 +104,8 @@ def _reading(c: Canvas, g: Grid, y: int, v: View) -> None:
         top = y + i * each
         word, detail, _ = doing(agent, v)
         right(c, g.x - 3, top, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD)
-        right(c, g.x - 3, top + 1, word, GRAPHITE)
+        right(c, g.x - 3, top + 1, fit(agent.model, g.margin - 2), GRAPHITE)
+        right(c, g.x - 3, top + 2, word, GRAPHITE)
         looks = [q for q in reversed(v.s.searches) if q.agent is agent.id]
         if agent.kind == "search" and detail:
             c.text(g.x, top, quote(agent.look_up, g.w), INK)
@@ -201,7 +215,7 @@ def _notes(c: Canvas, g: Grid, y: int, v: View) -> None:
     """The right-hand column: who is doing what, then the newest remark in full."""
     for agent in v.s.agents.values():
         word, detail, lit = doing(agent, v)
-        end = c.text(g.notes, y, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD)
+        end = versioned(c, g.notes, y, 24 if g.roomy else 14, agent, T)
         c.text(end + 1, y, fit(word, g.notes + g.notes_w - end - 1), INK if lit else GRAPHITE)
         y += 1
         if detail:

@@ -72,6 +72,13 @@ def agent_name(c: Canvas, x: int, y: int, agent: AgentId | None, theme: Theme, a
     return c.text(x, y, f"{GLYPHS[agent]} {NAMES[agent]}", color, attr=attr)
 
 
+def versioned(c: Canvas, x: int, y: int, w: int, agent: Agent, theme: Theme, glyph: bool = False) -> int:
+    """Its name in its colour, and the version it runs beside it. Returns the column after."""
+    name = (GLYPHS[agent.id] + " " if glyph else "") + NAMES[agent.id]
+    end = c.text(x, y, name, theme.agents[agent.id][0], attr=BOLD)
+    return c.text(end + 1, y, fit(agent.model, x + w - end - 1), theme.dim) if agent.model and x + w - end > 5 else end
+
+
 def doing(agent: Agent, v: View) -> tuple[str, str, bool]:
     """(what it is doing, the detail under it, in the light?). Follows the scene on stage: while somebody's
     attack is being shown, that agent is lit and the others wait their turn."""
@@ -106,6 +113,8 @@ def draw_chips(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme) -> None
     for code, rule in reversed(v.s.rules.items()):
         if code in YOURS:
             continue  # the words themselves are on show as "You asked"
+        if rule.round_kind is not v.s.round_kind:
+            continue  # what no longer applies would only be one more thing to read
         heat = max(0.0, 1 - (v.now - rule.at) / LIT)
         label = f" {fit(rule.label, 28)} "
         if x + len(label) > end:

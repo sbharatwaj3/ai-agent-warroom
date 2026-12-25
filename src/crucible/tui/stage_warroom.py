@@ -7,11 +7,11 @@ from math import cos, sin
 from crucible.contracts import ArenaMode
 
 from .arena_canvas import BOLD, STRIKE, Canvas, faded, legible, mix
-from .icons import draw_emblem
+from .icons import WIDTH, draw_emblem
 from .melt import draw_melt
 from .state import DRAIN, KILL_TIME, TRAVEL, Concept, Hit, ease
 from .text import fit, tail, wrap
-from .theme import NAMES, THEMES, View
+from .theme import THEMES, View
 from .warroom_end import casting, draw_casting, draw_ingot
 from .widgets import (
     GAVE_UP,
@@ -27,6 +27,7 @@ from .widgets import (
     quote,
     rebuilt,
     right,
+    versioned,
 )
 
 T = THEMES[ArenaMode.WARROOM]
@@ -107,18 +108,17 @@ def _pods(c: Canvas, m: int, y: int, v: View, roomy: bool) -> list[tuple[int, in
     ports = []
     side = _side(c)
     lanes = _lanes(c, m, side)
-    size, rows = (9, 5) if roomy else (5, 3)
+    size, rows = WIDTH[roomy], 5 if roomy else 3
     for agent, (x, w) in zip(v.s.agents.values(), lanes, strict=False):
         draw_emblem(c, x, y, agent.id, mood(agent, v), T, v.now, big=roomy)
         tx, room = x + size + 2, w - size - 2
-        top = y + (1 if roomy else 0)
         word, detail, lit = doing(agent, v)
-        end = c.text(tx, top, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD)
-        c.text(end + 1, top, fit(word, room - (end - tx) - 1), T.text if lit else T.dim)
+        versioned(c, tx, y, room, agent, T)
+        c.text(tx, y + 1, fit(word, room), T.text if lit else T.dim)
         searching = agent.kind == "search" and detail
-        lines = (quote(agent.look_up, room),) if searching else tail(detail, room, rows - 1 - roomy)
+        lines = (quote(agent.look_up, room),) if searching else tail(detail, room, rows - 2)
         for k, line in enumerate(lines):
-            c.text(tx, top + 1 + k, line, T.dim)
+            c.text(tx, y + 2 + k, line, T.dim)
         ports.append((x + size // 2, (y + rows) * 2))
     return ports
 
@@ -135,7 +135,7 @@ def _scouting(c: Canvas, m: int, y: int, h: int, v: View, ports) -> None:
     draw_melt(c, m, y + lanes - 1, c.w - 2 * m, h - lanes + 1, v.now, T.bg, _burners(v))
     for agent, (x, w) in zip(v.s.agents.values(), _lanes(c, m, _side(c)), strict=False):
         found = [q for q in reversed(v.s.searches) if q.agent is agent.id][1 if agent.kind == "search" else 0 :]
-        inset = 11 if c.w >= 130 else 7
+        inset = WIDTH[c.w >= 130] + 2
         for k, search in enumerate(found[:lanes]):
             c.text(x + inset, y + k, quote(search, w - inset), faded(T.dim, T.bg, k / lanes * 0.6))
 
@@ -145,17 +145,18 @@ def _table(c: Canvas, m: int, y: int, h: int, v: View, ports) -> None:
     side, pool = _side(c), _pool(c, m, y, y + h)
     card_h = h // 3
     seats = {}
+    left = _on_the_left(v)
     for i, slot in enumerate("αβγδεζ"):
-        seats[slot] = (m if i < 3 else c.w - m - side, y + (i % 3) * card_h, side, card_h)
+        seats[slot] = (m if i < left else c.w - m - side, y + (i if i < left else i - left) % 3 * card_h, side, card_h)
     splashes = []
     for hit in v.s.flying(now, 1.6):
-        side_x = -0.55 if "αβγδεζ".index(hit.slot) < 3 else 0.55
+        side_x = -0.55 if "αβγδεζ".index(hit.slot) < left else 0.55
         splashes.append((side_x, 0.0, now - hit.at - TRAVEL * 0.6))
     flare = 0.0
     for concept in v.s.graveyard():
         since = now - concept.killed_at - SWALLOWED
         if 0 <= since < 1.6:
-            splashes.append((-0.3 if "αβγδεζ".index(concept.slot) < 3 else 0.3, 0.0, since))
+            splashes.append((-0.3 if "αβγδεζ".index(concept.slot) < left else 0.3, 0.0, since))
         flare = max(flare, ease(since / 0.15) * (1 - ease((since - 0.15) / 1.1)))
     metal = ease((now - v.s.crowned.at) / 1.2) if v.s.crowned_by(now) else 0.0
     burners = [(colors, max(energy, metal)) for colors, energy in _burners(v)]
@@ -173,6 +174,11 @@ def _table(c: Canvas, m: int, y: int, h: int, v: View, ports) -> None:
             _drag(c, seats[concept.slot], pool, concept, v)
     for hit in v.s.flying(now):
         _sparks(c, seats[hit.slot], hit, now)
+
+
+def _on_the_left(v: View) -> int:
+    """How many cards stand on the left: half of them, so that a duel's four ideas balance too."""
+    return max(2, (len(v.s.concepts) + 1) // 2) if len(v.s.agents) < 3 else 3
 
 
 def _drag(c: Canvas, seat, pool, concept: Concept, v: View) -> None:

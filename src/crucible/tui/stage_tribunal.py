@@ -7,7 +7,7 @@ from math import cos, sin
 from crucible.contracts import AgentId, ArenaMode
 
 from .arena_canvas import BOLD, STRIKE, Canvas, faded, mix
-from .icons import draw_emblem
+from .icons import WIDTH, draw_emblem
 from .lettering import BIG, banner_width, draw_banner, name_plate
 from .state import DRAIN, Concept, RulingShown, ease
 from .text import cells, fit, short_url, tail, wrap
@@ -29,6 +29,7 @@ from .widgets import (
     quote,
     rebuilt,
     right,
+    versioned,
     why,
 )
 
@@ -170,15 +171,16 @@ def _counsel(c: Canvas, y: int, v: View, roomy: bool) -> None:
     """Before there is anything to judge: the three prepare their cases."""
     n = max(1, len(v.s.agents))
     w = (c.w - 4) // n
-    size = 9 if roomy else 5
+    size = WIDTH[roomy]
     for i, agent in enumerate(v.s.agents.values()):
         x = 2 + i * w
         draw_emblem(c, x + (w - size) // 2, y, agent.id, agent.state, T, v.now, big=roomy)
         row = y + (6 if roomy else 3)
         word, detail, _ = doing(agent, v)
-        label = f"{NAMES[agent.id]} {word}"
-        lx = x + (w - cells(label)) // 2
-        c.text(c.text(lx, row, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD) + 1, row, word, T.text)
+        label = f"{NAMES[agent.id]} {agent.model}".strip()
+        versioned(c, x + (w - cells(label)) // 2, row, w, agent, T)
+        row += 1
+        centre(c, x, w, row, word, T.text)
         room = w - (12 if roomy else 4)
         if agent.kind == "search":
             seen = [q for q in reversed(v.s.searches) if q.agent is agent.id][: 7 if roomy else 5]
@@ -256,7 +258,7 @@ def _rail_width(c: Canvas) -> int:
 
 def _rail_head(c: Canvas, x: int, y: int, w: int, agent: AgentId | None, role: str, v: View, roomy: bool, flip: bool):
     """Emblem on the outer edge, name and role beside it. Returns the first row for text."""
-    size = 9 if roomy else 5
+    size = WIDTH[roomy]
     if agent in v.s.agents:
         look = mood(v.s.agents[agent], v)
         draw_emblem(c, x + w - size if flip else x, y, agent, look, T, v.now, big=roomy)

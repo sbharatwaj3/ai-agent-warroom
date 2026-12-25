@@ -8,12 +8,13 @@ from crucible.contracts import ArenaMode
 
 from .arena_canvas import BOLD, STRIKE, Canvas, faded, legible, mix
 from .colosseum_end import MARGIN, draw_glory, draw_pit
-from .icons import draw_emblem
+from .icons import WIDTH, draw_emblem
 from .lettering import BIG, SMALL, banner_width, draw_banner
 from .state import DRAIN, TRAVEL, Concept, Hit, ease
 from .text import fit, tail, wrap
-from .theme import GLYPHS, NAMES, THEMES, View
+from .theme import THEMES, View
 from .widgets import (
+    agent_name,
     centred,
     doing,
     draw_chips,
@@ -26,6 +27,7 @@ from .widgets import (
     quote,
     rebuilt,
     right,
+    versioned,
 )
 
 T = THEMES[ArenaMode.COLOSSEUM]
@@ -140,33 +142,38 @@ def _corners(c: Canvas, p: Plan, v: View) -> None:
             draw_emblem(c, x, p.corner, agent.id, mood(agent, v), T, v.now, big=False)
         word, detail, lit = doing(agent, v)
         room = x + w - tx - 2
-        end = c.text(tx, p.corner, NAMES[agent.id] if p.roomy else f"{GLYPHS[agent.id]} {NAMES[agent.id]}", T.agents[agent.id][0], attr=BOLD)
-        c.text(end + 1, p.corner, fit(word, room - (end - tx) - 1), T.text if lit else T.dim)
-        lines = (quote(agent.look_up, room),) if agent.kind == "search" and detail else tail(detail, room, 2 if p.roomy else 1)
-        for k, line in enumerate(lines):
-            c.text(tx, p.corner + 1 + k, line, T.dim)
+        row = p.corner
+        if p.roomy:
+            versioned(c, tx, row, room, agent, T)
+            row += 1
+            c.text(tx, row, fit(word, room), T.text if lit else T.dim)
+        else:
+            end = agent_name(c, tx, row, agent.id, T)
+            c.text(end + 1, row, fit(word, room - (end - tx) - 1), T.text if lit else T.dim)
+        line = quote(agent.look_up, room) if agent.kind == "search" and detail else "".join(tail(detail, room, 1))
+        c.text(tx, row + 1, line, T.dim)
 
 
 def _training(c: Canvas, p: Plan, v: View) -> None:
     """Round one: the corners prepare, six unknown challengers wait in the dark."""
     w = (c.w - 2 * p.m) // max(1, len(v.s.agents))
-    size = 9 if p.roomy else 5
+    size = WIDTH[p.roomy]
     y = p.corner + 1
     for i, agent in enumerate(v.s.agents.values()):
         x = p.m + i * w
         draw_emblem(c, x, y, agent.id, agent.state, T, v.now, big=p.roomy)
         word, detail, _ = doing(agent, v)
         tx, room = x + size + 2, w - size - 4
-        end = c.text(tx, y, NAMES[agent.id], T.agents[agent.id][0], attr=BOLD)
-        c.text(end + 1, y, word, T.text)
-        rows = 9 if p.roomy else 6
+        versioned(c, tx, y, room, agent, T)
+        c.text(tx, y + 1, word, T.text)
+        rows = 8 if p.roomy else 5
         if agent.kind == "search":
             seen = [q for q in reversed(v.s.searches) if q.agent is agent.id][:rows]
             for k, search in enumerate(seen):
-                c.text(tx, y + 1 + k, quote(search, room), faded(T.text, T.bg, min(0.6, k * 0.12)))
+                c.text(tx, y + 2 + k, quote(search, room), faded(T.text, T.bg, min(0.6, k * 0.12)))
         else:
             for k, line in enumerate(tail(detail, room, rows)):
-                c.text(tx, y + 1 + k, line, T.text)
+                c.text(tx, y + 2 + k, line, T.text)
     top = p.cards + (1 if p.roomy else 2)
     _run(c, [(p.fighter("α"), (top - 2) * 2), (p.fighter("ζ"), (top - 2) * 2)], T.line)
     height = c.h - top - 3

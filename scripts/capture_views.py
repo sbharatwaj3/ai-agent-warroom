@@ -18,13 +18,13 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
-from crucible.contracts import ArenaEvent, ArenaMode, IdeationBrief, RoundKind
+from crucible.contracts import ArenaEvent, ArenaMode, RoundKind
 from crucible.engine.tournament import CrucibleEngine
 from crucible.prompts import TemplateCompiler
-from crucible.providers.registry import build_providers
+from crucible.providers.registry import build_providers, parse_picks
+from crucible.runtime import demo_brief
 from crucible.tui import WarRoomApp
 
-TOPIC = "Something that helps a solo developer pick a side project back up after months away"
 # Seconds each event gets, so that an instant mock run is staged at a pace the eye can follow.
 PACE = {
     "round_started": 1.0, "web_search": 0.5, "agent_stream_chunk": 0.3, "pitch_submitted": 0.7,
@@ -78,18 +78,19 @@ class Waiting:
     async def inject_directive(self, text: str, hard_steer: bool) -> None: ...
 
 
-async def record(mode: ArenaMode) -> list[ArenaEvent]:
+async def record(mode: ArenaMode, models: str) -> list[ArenaEvent]:
+    picks = parse_picks(models)
     events: list[ArenaEvent] = []
     with tempfile.TemporaryDirectory() as runs:
         engine = CrucibleEngine(
-            IdeationBrief(topic=TOPIC, mode=mode), build_providers(mock=True, speed=0), TemplateCompiler(),
-            runs_dir=Path(runs), mock=True, seed=5, reveal_pause=0,
+            demo_brief(mode), build_providers(mock=True, speed=0, picks=picks), TemplateCompiler(),
+            runs_dir=Path(runs), mock=True, seed=5, reveal_pause=0, read_brief=True,
         )
 
         async def sink(event: ArenaEvent) -> None:
             events.append(event)
             if event.event_type == "round_started" and event.round_kind is RoundKind.RED_TEAM:
-                await engine.inject_directive("It must work with no network connection", False)
+                await engine.inject_directive("My friend hates video calls", False)
 
         await engine.run(sink)
     at = 0.0
@@ -135,8 +136,8 @@ def _capture(job: tuple) -> Path:
     return asyncio.run(capture(*job))
 
 
-def _record(mode: ArenaMode) -> list[ArenaEvent]:
-    return asyncio.run(record(mode))
+def _record(mode: ArenaMode, models: str) -> list[ArenaEvent]:
+    return asyncio.run(record(mode, models))
 
 
 def browser() -> str | None:
@@ -165,6 +166,7 @@ def main() -> None:
     args.add_argument("--out", type=Path, default=Path("captures"))
     args.add_argument("--only", help="a mode, or part of a moment's name")
     args.add_argument("--sizes", default="160x44,100x30")
+    args.add_argument("--models", default="claude,gemini,gpt", help="who sits at the table")
     opts = args.parse_args()
     opts.out.mkdir(parents=True, exist_ok=True)
     jobs = [
@@ -174,7 +176,7 @@ def main() -> None:
     ]  # fmt: skip
     with ProcessPoolExecutor(8) as pool:
         modes = list({job[0] for job in jobs})
-        events = dict(zip(modes, pool.map(_record, modes), strict=True))
+        events = dict(zip(modes, pool.map(_record, modes, [opts.models] * len(modes)), strict=True))
         paths = list(pool.map(_capture, [(*job, events[job[0]]) for job in jobs]))
     if browser():
         with ThreadPoolExecutor(8) as pool:
