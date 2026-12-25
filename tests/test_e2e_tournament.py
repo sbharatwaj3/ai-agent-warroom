@@ -59,6 +59,7 @@ async def test_full_mock_tournament_then_identical_replay(mode, tmp_path):
 async def test_tui_drives_a_whole_run_to_the_reveal(mode, size):
     session = runtime.build_session(IdeationBrief(topic="x [bold]y", mode=mode), mock=True, speed=0)
     app = WarRoomApp(session)
+    app.explain = False  # straight to the end: no waiting for scenes
     async with app.run_test(size=size) as pilot:
         for _ in range(400):
             await pilot.pause(0.02)
