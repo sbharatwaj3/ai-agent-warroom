@@ -10,7 +10,7 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 from rich.console import Console
-from rich.table import Table
+from rich.table import Column, Table
 
 from . import runtime
 from .contracts import ArenaMode, IdeationBrief
@@ -140,11 +140,11 @@ def history() -> None:
     if not runs:
         console.print("No runs yet. Start one with: crucible run \"your topic\"")
         return
-    table = Table("Run", "Topic", "Mode", "Champion", "Origin", box=None, pad_edge=False)
+    table = Table(Column("Run", no_wrap=True), "Topic", "Mode", "Champion", "Origin", box=None, pad_edge=False)
     for r in runs:
         origin = runtime.NAMES[r.winner.value] if r.winner else ""
-        outcome = r.champion or r.status
-        table.add_row(r.run_id, r.topic, r.mode.value + (" (mock)" if r.mock else ""), outcome, origin)
+        outcome = r.champion or {"running": "unfinished"}.get(r.status, r.status)
+        table.add_row(r.run_id.split("_")[0], r.topic, r.mode.value + (" (mock)" if r.mock else ""), outcome, origin)
     console.print(table)
     board = Table("Model", "Runs", "Wins", "Win rate", "Kills", "Fatal hits", "Ideas saved", box=None, pad_edge=False)
     rows = store.leaderboard()

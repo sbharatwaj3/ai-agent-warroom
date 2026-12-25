@@ -80,6 +80,15 @@ crucible export latest --out folder  write the files again
 crucible run "topic" --headless      no interface: progress to stderr, blueprint to stdout
 ```
 
+## What it comes up with
+
+Real, unedited results. The graveyards are half the fun.
+
+| Brief | Champion |
+| --- | --- |
+| A small desktop toy that makes someone who works alone feel accompanied | [Life Class](docs/examples/life-class/CHAMPION_BLUEPRINT.md), an unseen artist who draws your screen in pen while you work ([graveyard](docs/examples/life-class/GRAVEYARD.md)) |
+| An evening at a small-town library that teenagers would choose over staying home | [Signed Blind](docs/examples/signed-blind/CHAMPION_BLUEPRINT.md), where a neighbour signs a promise to obey, leaves the room, and teenagers decide ([graveyard](docs/examples/signed-blind/GRAVEYARD.md)) |
+
 ## Good to know
 
 - The models get web search and nothing else: no shell, no file writes, none of your connected accounts. One gap: with

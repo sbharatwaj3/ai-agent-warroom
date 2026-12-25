@@ -78,6 +78,8 @@ def test_history_export_and_replay_commands(tmp_path):
     assert runner.invoke(cli.app, ["run", "a topic", "--mock", "--headless", "--speed", "0"]).exit_code == 0
     history = runner.invoke(cli.app, ["history"])
     assert history.exit_code == 0 and "a topic" in history.output and "mock" in history.output
+    shown_id = re.search(r"\d{8}-\d{6}", history.output).group()  # what a person can copy from the table
+    assert Store().resolve_run_id(shown_id)
     out = tmp_path / "exported"
     exported = runner.invoke(cli.app, ["export", "latest", "--out", str(out)])
     assert exported.exit_code == 0, exported.output
