@@ -129,19 +129,19 @@ async def capture(
         shown = events[: events.index(moment) + 1]
     else:
         app, shown = WarRoomApp(desk=Desk(), mode=mode, clock=clock), []
+    app.explain = False  # the events come by hand here, so nothing may wait for a scene to end
     async with app.run_test(size=size) as pilot:
         await pilot.pause()
         for event in shown:
             clock.t = event.timestamp_ms / 1000
             await app.event_sink(event)
         await pilot.pause()
+        app.explain = "card" in name or "prompt" in name  # elsewhere a card would cover the moment
         start = clock.t
         while clock.t < start + after:  # in frames, so that animations that build on themselves do
             clock.t = min(clock.t + 1 / 15, start + after)
             app.tick()
         await pilot.pause()
-        if kind and after < 9 and "card" not in name and "prompt" not in name:
-            app.explain = False  # a card would cover the moment
         for key in keys:
             await pilot.press("space" if key == " " else key)
             await pilot.pause()

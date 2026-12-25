@@ -23,7 +23,7 @@ from crucible.tui.lettering import BIG, SMALL, banner_width, draw_banner
 from crucible.tui.reel import Reel
 from crucible.tui.reveal import saved_in, tidy
 from crucible.tui.stages import STAGES
-from crucible.tui.state import ArenaState
+from crucible.tui.state import ArenaState, reading_time
 from crucible.tui.text import cells, fit, flow, short_url, tail, wrap
 from crucible.tui.theme import THEMES, View
 from crucible.tui.widgets import WhisperBar
@@ -83,8 +83,12 @@ def test_a_burst_of_attacks_is_staged_one_after_another():
     s = play(events, now=10.0)
     starts = [h.at for h in s.hits]
     assert starts == sorted(starts) and len(set(starts)) == len(starts)
-    assert starts[-1] < 10 + 20  # a long queue plays faster instead of lagging without end
+    assert starts[-1] < 10 + 45  # a long queue plays faster instead of lagging without end
     assert s.busy_until > starts[-1]
+
+
+def test_a_long_argument_stays_longer_than_a_short_one():
+    assert reading_time("attack", "Too vague.") < reading_time("attack", "x" * 200) < reading_time("attack", "x" * 900) == 7
 
 
 def test_jumping_over_rounds_does_not_queue_old_theatre():
@@ -888,7 +892,7 @@ def test_nothing_on_screen_ties_an_agent_to_an_idea_before_the_unmask(mode, size
 @pytest.mark.parametrize("mode", MODES)
 def test_the_blueprint_round_shows_words_and_searches_that_have_no_agent(mode):
     s = play(script(mode), lambda e: e.rule is RuleCode.IDENTITY_UNMASK)
-    now = s.last_at + 12
+    now = max(s.last_at, s.busy_until) + 12
     for size in ((100, 28), (160, 42)):
         c = Canvas(*size)
         STAGES[mode].draw(c, View(s, now, int(now * 1000)))

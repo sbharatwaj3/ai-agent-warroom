@@ -275,6 +275,8 @@ class ArenaScreen(Animated):
             self.app.freeze()  # its effect should be seen
         try:
             await self.app.session.inject_directive(text, hard)
+            when = "This step starts again with it." if hard else "It counts from the next step."
+            self.app.notify(f"Your rule is in. {when}", markup=False)
         except Exception as error:  # losing the words silently would be worse
             self.app.notify(f"“{text}” was not sent: {error}", severity="error", markup=False)
 
@@ -326,6 +328,7 @@ class ArenaScreen(Animated):
 
     def action_next_round(self) -> None:
         if ahead := self._round_ahead():
+            self.app.hurry()
             self.app.replay.jump_to_round(ahead)
 
 

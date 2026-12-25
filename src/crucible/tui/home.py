@@ -22,7 +22,7 @@ from .widgets import KeyLine, bar, right
 TAGLINE = "Several AIs argue about your question until one idea is left."
 MENU = (
     ("a", "Ask a question", "Write a prompt, choose who debates it, and watch."),
-    ("d", "Watch the demo", "Two minutes, step by step. Free, and no AI is used."),
+    ("d", "Watch the demo", "A few minutes, step by step. Free, and no AI is used."),
     ("w", "How it works", "The whole thing on five short pages."),
     ("m", "My models", "Which AIs are ready on this computer, and how to add one."),
     ("p", "Past debates", "Watch an old one again."),

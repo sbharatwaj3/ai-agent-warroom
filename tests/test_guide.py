@@ -182,6 +182,7 @@ async def test_a_past_debate_can_be_watched_and_left():
     async def ignore(_event): ...
 
     await session.run(ignore)
+    app.explain = False  # straight to the end
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("p")
         assert isinstance(app.screen, PastScreen)
@@ -291,10 +292,30 @@ def test_every_round_but_the_first_has_a_card_and_every_verdict_a_meaning():
     assert set(MEANING) == set(TAG_WORDS.values())
 
 
+async def test_a_round_waits_until_the_last_scene_is_over():
+    # Found in a real run: the next card covered the attacks that were still being shown.
+    clock = FrozenClock(5.0)
+    app, _ = arena(until(script(), "round_started", 3), clock=clock, explain=True)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot, lambda: len(app.state.concepts) == 6)
+        assert app.state.round_index == 1
+        clock.t += 60
+        await settle(pilot, lambda: len(app.state.hits) == 10)
+        last = app.state.hits[-1]
+        assert last.at > clock.t + 20 and app.state.round_index == 2
+        clock.t = last.at + 0.5
+        await asyncio.sleep(0.12)
+        assert app.state.round_index == 2 and app.state.moment(clock.t)[1] is last
+        clock.t += 10
+        await settle(pilot, lambda: app.state.round_index == 3 and app.overlay == "card")
+
+
 async def test_a_card_opens_each_round_and_goes_by_itself_or_with_enter():
     clock = FrozenClock(5.0)
     app, _ = arena(until(script(), "round_started", 2), clock=clock, explain=True)
     async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot, lambda: len(app.state.concepts) == 6)
+        clock.t += 60
         await settle(pilot, lambda: app.state.round_index == 2)
         app.tick()
         await settle(pilot, lambda: "Now they attack" in seen(app))
@@ -303,6 +324,8 @@ async def test_a_card_opens_each_round_and_goes_by_itself_or_with_enter():
     clock = FrozenClock(5.0)
     app, _ = arena(until(script(), "round_started", 2), clock=clock, explain=True)
     async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot, lambda: len(app.state.concepts) == 6)
+        clock.t += 60
         await settle(pilot, lambda: app.state.round_index == 2)
         clock.t += 30
         app.tick()

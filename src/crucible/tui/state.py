@@ -29,7 +29,7 @@ from crucible.contracts import (
 TRAVEL = 0.55  # seconds a beam needs to reach its card
 DRAIN = 0.8  # seconds an integrity bar takes to settle
 KILL_TIME = 1.9  # seconds from the strike to the grave
-LONGEST_LAG = 24.0  # the further staging falls behind, the faster it plays
+LONGEST_LAG = 45.0  # the further staging falls behind, the faster it plays
 SLOTS = "".join(GREEK_SLOTS)
 SCENE = {"pitch": 0.6, "attack": 2.6, "kill": 3.0, "mutate": 3.4, "ruling": 3.4, "vote": 2.6, "crown": 4.0}
 STRUCK = 1.3  # seconds an old pitch stays, crossed out, before its successor is typed
@@ -240,6 +240,11 @@ class Directive:
     at: float
 
 
+def reading_time(kind: str, words: str) -> float:
+    """How long a scene stays: long enough to read most of its words, within reason."""
+    return min(7.0, max(SCENE[kind], len(words) / 45))
+
+
 def _grow(old: str, new: str, limit: int) -> str:
     """Add a chunk to a text; some providers send the whole text so far, some send pieces of it."""
     if not old or new.startswith(old):
@@ -378,9 +383,9 @@ class ArenaState:
     def _remember(self, kind: str, thing: object, cue: Cue, delay: float = 0.0) -> None:
         self._moments.append((cue, delay, kind, thing))
 
-    def _cue(self, kind: str, now: float) -> Cue:
+    def _cue(self, kind: str, now: float, words: str = "") -> Cue:
         at = max(now, self._free_at)
-        length = SCENE[kind]
+        length = reading_time(kind, words)
         self._free_at = at + length * max(0.1, 1 - (at - now) / LONGEST_LAG)
         self.busy_until = max(self.busy_until, at + length + 1.5)
         cue = Cue(at)
@@ -468,7 +473,7 @@ class ArenaState:
     def _on_attack_beam(self, e: ArenaEvent, p: dict, now: float) -> None:
         if not (concept := self.concepts.get(e.target_slot)):
             return
-        cue = self._cue("attack", now)
+        cue = self._cue("attack", now, p["killing_argument"])
         self.hits.append(
             Hit(cue, p["attack_id"], e.agent, e.target_slot, p["severity"], tag_words(p["verdict_tag"]),
                 clean(p["killing_argument"]), clean(p["demanded_fix"]), [clean(u) for u in p["evidence_urls"]],
@@ -479,7 +484,7 @@ class ArenaState:
 
     def _on_concept_killed(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
-            concept.alive, concept.reason, concept.killed = False, clean(p["reason"]), self._cue("kill", now)
+            concept.alive, concept.reason, concept.killed = False, clean(p["reason"]), self._cue("kill", now, p["reason"])
             self._change_level(concept, concept.killed, 0.3, 0)
             self._remember("kill", concept, concept.killed)
 
@@ -496,7 +501,7 @@ class ArenaState:
     def _on_tribunal_ruling(self, e: ArenaEvent, p: dict, now: float) -> None:
         if not (concept := self.concepts.get(e.target_slot)):
             return
-        cue = self._cue("ruling", now)
+        cue = self._cue("ruling", now, p["reasoning"])
         self.rulings.append(
             RulingShown(cue, e.target_slot, p["ruling"], clean(p["reasoning"]), clean(p["exhibit_url"]), e.agent,
                         AgentId(p["prosecutor"]) if p["prosecutor"] else None, tag_words(p["verdict_tag"]),
@@ -512,7 +517,7 @@ class ArenaState:
         ranking = [slot for slot in p["ranking"] if slot in self.concepts]
         if not ranking:
             return
-        ballot = Ballot(self._cue("vote", now), e.agent, ranking, clean(p["rationale"]))
+        ballot = Ballot(self._cue("vote", now, p["rationale"]), e.agent, ranking, clean(p["rationale"]))
         self.votes[e.agent] = ballot
         self._remember("vote", ballot, ballot.cue)
 

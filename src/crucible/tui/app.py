@@ -88,6 +88,7 @@ class WarRoomApp(App):
         self._go_on = asyncio.Event()
         self._card_gone = -1.0  # start of the round whose card was dismissed
         self.showing_prompt = False  # asked for with i
+        self._hurry = False
         self.mode = session.mode if session else mode
         self.theme = self.mode.value  # before the stylesheet is read: it uses the theme's own variables
         self.state = self._live = ArenaState()  # what is on show; the reel shows a second state
@@ -199,16 +200,33 @@ class WarRoomApp(App):
         return event.event_type == "round_started" and event.round_kind is not RoundKind.DIVERGE
 
     async def _curtain(self, event: ArenaEvent) -> None:
-        """Wait while the picture is frozen; in a demo also let the last scene end before the next step."""
+        """Wait while the picture is frozen, and let the last scenes play out before the next step begins. Only
+        the picture waits: the models are already working on, and their events queue up."""
         while self.frozen:
             await self._thaw.wait()
-        if self.gate and event.event_type in ("round_started", "champion_crowned", "champion_unmasked"):
+        if not self._ends_a_scene(event):
+            return
+        if self.gate:
             self.gate.clear()
-            # The end of a scene is a moment on our clock, not something that happens.
-            while not self.still and self.clock() < self._live.busy_until - 1.5:  # noqa: ASYNC110
-                await asyncio.sleep(0.05)
-            if not self.frozen:
-                self.gate.set()
+        self._hurry = False
+        # The end of a scene is a moment on our clock, not something that happens.
+        while not (self.still or self._hurry) and self.clock() < self._live.busy_until - 1.5:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        if self.gate and not self.frozen:
+            self.gate.set()
+
+    def _ends_a_scene(self, event: ArenaEvent) -> bool:
+        if not self.explain:
+            return False
+        if self.gate and event.event_type in ("champion_crowned", "champion_unmasked"):
+            return True
+        port = self.session.replay if self.session else None
+        fast = port is not None and port.speed > 4  # somebody who wants it over with
+        return event.event_type == "round_started" and not event.payload["restart"] and not fast
+
+    def hurry(self) -> None:
+        """Skip what is still being shown."""
+        self._hurry = True
 
     async def _hold(self) -> None:
         self.holding = True
