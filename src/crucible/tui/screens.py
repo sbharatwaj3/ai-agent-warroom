@@ -229,6 +229,7 @@ class ArenaScreen(Animated):
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         order = WhisperBar.parse(event.value)
         event.input.value = ""
+        self.set_focus(None)  # so that "/" opens the bar again and the other keys work
         if order:
             self.app.run_worker(self._send(*order), exit_on_error=False)
         self.app.release_reveal()

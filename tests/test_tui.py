@@ -26,6 +26,7 @@ from crucible.tui.stages import STAGES
 from crucible.tui.state import ArenaState
 from crucible.tui.text import cells, fit, flow, short_url, tail, wrap
 from crucible.tui.theme import THEMES, View
+from crucible.tui.widgets import WhisperBar
 
 
 def play(events, until=None, now=None) -> ArenaState:
@@ -604,15 +605,15 @@ async def test_the_app_shows_the_session_in_its_mode(mode, size):
 async def test_whisper_sends_soft_and_hard_and_ignores_blanks():
     app, session = arena(until(script(), "round_started"))
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("slash")
-        assert app.focused.id == "whisper"
         for text in ("no servers", "!drop the web app", "   ", "!", "!  "):
+            await pilot.press("slash")
+            assert app.focused.id == "whisper"
             app.focused.value = text
             await pilot.press("enter")
             await pilot.pause()
         await settle(pilot, lambda: len(session.directives) == 2)
         assert session.directives == [("no servers", False), ("drop the web app", True)]
-        await pilot.press("escape")
+        await pilot.press("slash", "escape")
         assert app.focused is None
 
 
@@ -1192,3 +1193,22 @@ async def test_the_builder_says_what_each_mode_changes_and_how_long_a_run_takes(
         await settle(pilot, lambda: "15 to 20 minutes" in seen(app))
         text = " ".join(seen(app).split())
         assert "Cross-exam" in text and "40%" in text and "general (default)" in text
+
+
+async def test_a_second_rule_can_be_added_the_same_way_as_the_first():
+    # Found in a live run: the bar kept the focus, so the second "/" was typed into it and "!" lost its meaning.
+    session = ScriptedSession([], hold=True)
+    app = WarRoomApp(session)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause()
+        for words in ("offline", "!no cloud"):
+            await pilot.press("slash", *("space" if key == " " else key for key in words), "enter")
+            await pilot.pause()
+            assert app.focused is None
+    assert session.directives == [("offline", False), ("no cloud", True)]
+
+
+def test_a_slash_typed_into_the_open_bar_is_not_part_of_the_rule():
+    assert WhisperBar.parse("/!no cloud") == ("no cloud", True)
+    assert WhisperBar.parse("/ offline") == ("offline", False)
+    assert WhisperBar.parse("/") is None

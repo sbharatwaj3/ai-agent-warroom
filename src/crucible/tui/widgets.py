@@ -286,7 +286,7 @@ class WhisperBar(Input):
     @staticmethod
     def parse(value: str) -> tuple[str, bool] | None:
         """(text, hard steer) or None when there is nothing to send."""
-        value = value.strip()
+        value = value.strip().removeprefix("/").strip()  # "/" opens the bar, also out of habit when it is open
         hard = value.startswith("!")
         text = value[1:].strip() if hard else value
         return (text, hard) if text else None
