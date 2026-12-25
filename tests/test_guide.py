@@ -225,11 +225,22 @@ async def test_the_demo_waits_at_every_step_and_can_be_played_twice():
             await settle(pilot, lambda: isinstance(app.screen, HomeScreen))
 
 
+async def test_the_demo_reads_the_prompt_back_before_it_waits():
+    # Found in a real console: the pause held back the very reading it was meant to give time for.
+    app, _ = office()
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.press("d")
+        await settle(pilot, lambda: app.holding, tries=900)
+        assert app.state.reading and app.state.round_index == 1 and app.overlay == "prompt"
+        app.tick()
+        await settle(pilot, lambda: "This is how Claude understood it" in seen(app), tries=900)
+
+
 async def test_quitting_a_waiting_demo_ends_it():
     app, _ = office()
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.press("d")
-        await settle(pilot, lambda: app.holding)
+        await settle(pilot, lambda: app.holding, tries=900)
         await pilot.press("q")
         await settle(pilot, lambda: not app.is_running or app._stop is not None)
     assert app._run.done()

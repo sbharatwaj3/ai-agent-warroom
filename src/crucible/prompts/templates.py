@@ -71,6 +71,8 @@ READ_TASK = """\
 Someone wrote the brief below. Several entrants are about to propose ideas for it. Say how you read it, so that the writer can spot a misunderstanding before it costs them anything.
 
 - Use plain, short words. Do not propose ideas, praise the brief or repeat it word for word.
+- `ask`: what the writer hopes to end up with. Not your task, and not the entrants'.
+- `audience`: the people who would use, enjoy or attend the result. Never the entrants or the writer's role as writer.
 - `must` and `avoid`: what the writer said, plus what clearly follows from it. Never invent a wish. Leave out what is generic.
 - `unclear`: the gaps whose answer would change which ideas are good. An empty list is fine when the brief is clear."""
 

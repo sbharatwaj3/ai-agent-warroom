@@ -82,9 +82,9 @@ class IdeationBrief(BaseModel):
     constraints: list[str] = Field(default_factory=list)
     kill_list: list[str] = Field(
         default_factory=lambda: [
-            "Generic AI chat wrappers",
-            "Bloated multi-feature mashups",
-            "Shallow skins over existing apps",
+            "Another AI chatbot",
+            "Many things bundled into one",
+            "Something that already exists, with a new look",
         ]
     )
     mode: ArenaMode = ArenaMode.WARROOM

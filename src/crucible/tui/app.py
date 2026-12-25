@@ -189,8 +189,14 @@ class WarRoomApp(App):
             self.events.clear()
         self.events.append(event)
         self._take(event, self._live)
-        if self.gate and event.event_type == "round_started":
+        if self.gate and self._is_a_stop(event):
             await self._hold()
+
+    def _is_a_stop(self, event: ArenaEvent) -> bool:
+        """Where a demo waits: at each step, and in the first one once the prompt has been read back."""
+        if event.event_type == "brief_read":
+            return self._card_gone != self._live.round_at  # unless its viewer has already gone on
+        return event.event_type == "round_started" and event.round_kind is not RoundKind.DIVERGE
 
     async def _curtain(self, event: ArenaEvent) -> None:
         """Wait while the picture is frozen; in a demo also let the last scene end before the next step."""

@@ -228,7 +228,10 @@ def draw_prompt(c: Canvas, v: View, t: Theme) -> None:
             for py in range(trunk, heads):
                 c.px(x, py, t.accent)
     y += drop
-    who = f"as {NAMES[s.reader]} understood it" if s.reading and s.reader else "one of them is reading it now"
+    if s.reading and s.reader:
+        note = f"This is how {NAMES[s.reader]} understood it. All of them get your exact words."
+    else:
+        note = "One of them is reading it back to you now. All of them get your exact words."
     for i, (head, items, at) in enumerate(parts):
         x = m + i * (each + gap)
         if v.now < at and not s.reading:
@@ -245,10 +248,10 @@ def draw_prompt(c: Canvas, v: View, t: Theme) -> None:
             if roomy:
                 row += 1
     if age > SPLIT:
-        c.text(m, foot - 2, f"This is your prompt {who}. All of them get your exact words.", t.dim)
+        c.text(m, foot - 2, note, t.dim)
         if s.reading and s.reading["unclear"]:
             words = "Press / to answer what is not clear."
-            if m + 75 + len(words) < c.w - m:
+            if m + len(note) + 4 + len(words) < c.w - m:
                 right(c, c.w - m, foot - 2, words, t.accent)
     _receivers(c, m, foot, w, v, t, roomy, age)
 
