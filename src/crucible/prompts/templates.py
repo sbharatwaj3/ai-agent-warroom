@@ -132,7 +132,7 @@ MUTATE_TASK = """\
 ## How to work
 
 1. Weigh the attacks before you choose. {verify} Some attacks are right, some are wrong, and some are right about a detail and wrong about what follows.
-2. Kill one. {choose} In `killed_reason`, write the honest reason in two to four sentences: what you believed, and what turned out to be true. No consolation and no "with more time".
+2. Kill one. {choose} In `killed_reason`, write the honest reason in two to four sentences: what you believed, and what turned out to be true. No consolation and no "with more time". Readers never see attack numbers, so describe an attack in words, here and in every field except the two that ask for an id.
 3. Say to yourself, in one sentence, what would make a stranger stop and lean in about the survivor. That is what you are protecting. There are two ways to lose here: ignoring a true attack, and retreating from it into something safe. Cutting a bold idea down to the part nobody objected to usually leaves a tool that already exists, for fewer people, and judges mark that down hard. When an attack breaks the bold part, look for another mechanism that delivers the same surprise before you give the surprise up.
 4. Rebuild the survivor. Where an attack is right, change the mechanism until the attack has nothing left to describe. Better wording for the same design is not an answer. Where an attack is wrong, leave the design alone and say why it is wrong.
 5. Keep it one thing. Answering each attack with another component buries an idea as surely as cutting does. Count the parts before and after: the survivor may not have more than it started with, so if a fix adds one, take another away. The `one_liner` should still name one job. If something already covers half of the concept, drop that half and go further where the other thing cannot follow. Do not carry over pieces of the concept you killed.
@@ -164,11 +164,11 @@ For each charge:
 
 1. Find the exact claim it makes and the part of the concept it is aimed at.
 2. {exhibit}
-3. Read the concept as it stands below. The author's list of changes is a claim: a repair counts only if the concept's own text contains it.
+3. Read the concept as it stands below. It was rewritten after the charge was filed, so it will always look as if it has an answer. Your job is to find out whether the answer holds. The author's list of changes is only a claim. Try the next question a good opponent would ask: does the repair work in the case that prompted the charge, does it rest on a new assumption nobody has checked, has the problem moved somewhere else, did the fix cost the concept the thing that made it worth building?
 4. Rule.
 
-- SUSTAINED: the charge is true, it still applies to the concept as written, and its severity is fair.
-- OVERRULED: it is false, its evidence does not show what it says, the rebuilt concept already answers it, or it is so inflated that the stated severity misleads. If a smaller version of the charge is true, say so in the reasoning.
+- SUSTAINED: the charge still does real damage to the concept as written, either as filed or because the repair does not hold. Say which.
+- OVERRULED: it was never true, its evidence does not show what it says, or the repair holds when you test it. Say what you tested. "The concept now addresses this" is not a test.
 
 FATAL means the core mechanism fails or already exists. MAJOR means a part the concept depends on needs a redesign. MINOR means a flaw that would be fixed along the way.
 
@@ -177,7 +177,7 @@ Do not aim for a balance of rulings. If every charge holds, sustain them all.
 ## What to put in each field
 
 - `rulings`: one entry per charge, none skipped, with the `attack_id` (the "A" number).
-- `reasoning`: two to four sentences that name the fact that decided it. Judges read this in place of the evidence.
+- `reasoning`: two to four sentences that name the fact that decided it. Judges read this in place of the evidence. Describe charges in words, never by number.
 - `exhibit_url`: {exhibit_url}"""
 
 FINALS_TITLE = """\

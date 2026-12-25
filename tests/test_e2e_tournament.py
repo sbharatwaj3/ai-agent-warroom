@@ -1,12 +1,13 @@
 """Real prompts, engine, store and TUI; only the models are mocked."""
 
 import json
+import re
 
 import pytest
 from typer.testing import CliRunner
 
 from crucible import cli, runtime
-from crucible.contracts import ArenaMode, IdeationBrief
+from crucible.contracts import ArenaEvent, ArenaMode, IdeationBrief
 from crucible.engine.replay import ReplaySession
 from crucible.engine.store import Store
 from crucible.tui import WarRoomApp
@@ -102,3 +103,18 @@ def test_blank_topic_is_a_usage_error():
 def test_kill_flags_extend_the_default_kill_list():
     brief = cli.build_brief("t", domain="general", constraint=["c"], kill=["No crypto"], mode=ArenaMode.STUDIO)
     assert brief.kill_list[-1] == "No crypto" and len(brief.kill_list) == 4
+
+
+def test_a_failure_line_names_the_model_once():
+    event = ArenaEvent(timestamp_ms=0, event_type="run_error", agent="claude", summary="Claude sits out this round",
+                       payload={"fatal": False})
+    assert runtime.describe(event).count("Claude") == 1
+
+
+async def test_files_for_people_never_mention_attack_numbers(tmp_path):
+    await collect(runtime.build_session(IdeationBrief(topic="t", mode="tribunal"), mock=True, speed=0))
+    folder = next((tmp_path / "crucible_runs").iterdir())
+    for name in ("CHAMPION_BLUEPRINT.md", "GRAVEYARD.md"):
+        text = (folder / name).read_text(encoding="utf-8")
+        assert not re.search(r"\bA\d+:", text), name
+    assert re.search(r"After (Claude|Gemini|GPT)'s attack", (folder / "CHAMPION_BLUEPRINT.md").read_text(encoding="utf-8"))

@@ -146,13 +146,20 @@ def _vote(result: RunResult) -> list[str]:
 
 
 def _saving_critique(result: RunResult) -> list[str]:
-    changes = _bullets(result.champion.mutation_log)
+    changes = _bullets([_credited(change, result) for change in result.champion.mutation_log])
     attack = next((a for a in result.attacks if a.attack_id == result.saving_attack_id), None)
     if attack is None:
         opening = ["No single critique can be credited with reshaping it."]
     else:
         opening = [f"{_name(attack.attacker)} landed it ({_verdict(attack)}):", _quote(attack.killing_argument)]
     return opening + (["What changed because of the attacks:", changes] if changes else [])
+
+
+def _credited(change: str, result: RunResult) -> str:
+    """'A2: The design was...' means nothing outside the arena, so say whose attack A2 was."""
+    attack_id, _, words = change.partition(": ")
+    attack = next((a for a in result.attacks if a.attack_id == attack_id), None)
+    return f"After {_name(attack.attacker)}'s attack ({_verdict(attack)}): {words}" if attack else change
 
 
 def _directives(result: RunResult) -> list[str]:

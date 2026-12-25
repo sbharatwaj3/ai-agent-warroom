@@ -269,3 +269,9 @@ def test_a_rebuild_is_told_to_protect_what_made_the_idea_bold():
     assert "you have retreated" in prompt
     steps = re.findall(r"^(\d)\. ", prompt[prompt.index("## How to work") :], re.M)
     assert steps == list("1234567")
+
+
+def test_cross_examination_tests_the_repair_instead_of_trusting_it():
+    # Live, all six charges were overruled because a rebuilt concept always looks as if it has an answer.
+    prompt = TemplateCompiler().cross_exam(IdeationBrief(topic="t"), [], [], [])
+    assert "find out whether the answer holds" in prompt and "is not a test" in prompt
