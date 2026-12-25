@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from .models import ArenaMode, RoundKind, Severity, VerdictTag
 
 ROUND_TITLES: dict[RoundKind, str] = {
-    RoundKind.DIVERGE: "Blind pitches",
-    RoundKind.RED_TEAM: "Red team",
-    RoundKind.MUTATE_OR_KILL: "Kill one, mutate one",
-    RoundKind.CROSS_EXAM: "Cross-examination",
-    RoundKind.BLIND_FINALS: "Blind finals",
-    RoundKind.SYNTHESIS: "Champion blueprint",
+    RoundKind.DIVERGE: "Pitch",
+    RoundKind.RED_TEAM: "Attack",
+    RoundKind.MUTATE_OR_KILL: "Kill one, fix one",
+    RoundKind.CROSS_EXAM: "Cross-examine",
+    RoundKind.BLIND_FINALS: "Vote",
+    RoundKind.SYNTHESIS: "Blueprint",
 }
 # What people read. The codes stay in prompts, events and transcripts.
 TAG_WORDS: dict[VerdictTag, str] = {

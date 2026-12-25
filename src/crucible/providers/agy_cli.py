@@ -65,12 +65,15 @@ class GeminiProvider(CliProvider):
         schema_file, settings_file = files / "schema.json", files / "settings.json"
         schema_file.write_text(json.dumps(schema), encoding="utf-8")
         settings_file.write_text(json.dumps({"permissions": permissions}), encoding="utf-8")
+        level = {"standard": "medium"}.get(effort, effort)
+        # Listed models carry the effort in their id, and its highest is called xhigh there.
+        model = (self.model or "").replace("*", {"max": "xhigh"}.get(level, level))
         return [
             "--input-format", "stream-json", "--output-format", "stream-json",
             "--json-schema", str(schema_file),
             "--sandbox", "--disable-slash-commands", "--settings", str(settings_file),
-            *(["--model", self.model] if self.model else []),
-            "--effort", {"standard": "medium"}.get(effort, effort),
+            *(["--model", model] if model else []),
+            *([] if "*" in (self.model or "") else ["--effort", level]),
         ]
 
     def encode_stdin(self, prompt: str, *, web_research: bool) -> str:

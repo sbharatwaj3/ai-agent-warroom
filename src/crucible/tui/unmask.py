@@ -99,7 +99,7 @@ def _who(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, now: fl
         for k, line in enumerate(wrap(story.name, c.w - 8, 2)):
             centre(c, 0, c.w, y + k, line, mix(t.line, t.accent, ease(age / 1.5)), attr=BOLD)
     else:
-        MAKE[mode](c, t, plate, age, now)
+        MAKE[mode](c, t, plate, age, now, story)
     seats = _seats(c, story, left, roomy)
     if age > 1.2:
         shown = ease((age - 1.2) / 0.5)
@@ -141,12 +141,12 @@ def _emblem(c: Canvas, x: int, y: int, agent: AgentId, t: Theme, color: int, sca
                     c.px(x + px * scale + i % scale, y * 2 + py * scale + i // scale, color)
 
 
-def _pour(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
+def _pour(c: Canvas, t: Theme, plate: Plate, age: float, now: float, story: Story) -> None:
     """War room: metal tips out of the melt, runs along the head of the mould both ways and fills each letter."""
     cx, (a, b) = c.w // 2, plate.span
     pool = Canvas(min(76, c.w - 10), 12)
     pool.clear(t.bg)
-    draw_melt(pool, 0, 0, pool.w, pool.h, now, t.bg, [(t.agents[k], 1.0) for k in t.agents], metal=1.0, flare=0.4)
+    draw_melt(pool, 0, 0, pool.w, pool.h, now, t.bg, [(t.agents[k], 1.0) for k in story.agents], metal=1.0, flare=0.4)
     for row in range(5):  # only its lower lip shows, over the top edge of the room
         c.paste(pool, 7 + row, 0, pool.w, (c.w - pool.w) // 2, row)
     runner = plate.top - 3
@@ -185,7 +185,7 @@ def _pour(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
 SPREAD = 34.0  # columns per second the runner covers, each way
 
 
-def _rise(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
+def _rise(c: Canvas, t: Theme, plate: Plate, age: float, now: float, story: Story) -> None:
     """Tribunal: the plinth opens from its axis and the name stands up out of it."""
     cx, (a, b) = c.w // 2, plate.span
     half = int(ease(age / 0.7) * ((b - a) // 2 + 6))
@@ -204,7 +204,7 @@ def _rise(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
         draw_banner(c, x, y + sunk, text, shade, plate.font, plate.scale)
 
 
-def _light(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
+def _light(c: Canvas, t: Theme, plate: Plate, age: float, now: float, story: Story) -> None:
     """Colosseum: the lit bracket line climbs into the name and the letters switch on outwards."""
     cx, (a, b) = c.w // 2, plate.span
     rail, floor = plate.bottom + 3, c.h * 2
@@ -227,7 +227,7 @@ def _light(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
         draw_banner(c, x, y, text, shade, plate.font, plate.scale)
 
 
-def _ink(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
+def _ink(c: Canvas, t: Theme, plate: Plate, age: float, now: float, story: Story) -> None:
     """Studio: the name is written letter by letter, then underlined in red pencil."""
     left, start = int(age / LETTER), 0.0
     for text, x, y in plate.lines:

@@ -9,6 +9,16 @@ from pydantic import BaseModel, Field
 from .models import Ruling, Severity, VerdictTag
 
 
+class BriefReading(BaseModel):
+    """How one model read the user's prompt. Shown to the viewer, never sent to another model."""
+
+    ask: str = Field(description="What they want, in one plain sentence of at most 25 words.")
+    audience: str = Field(description="Who it is for, in at most 12 words.")
+    must: list[str] = Field(description="What the answer has to do or respect. At most 4, each under 12 words.")
+    avoid: list[str] = Field(description="What would make them reject it. At most 4, each under 12 words.")
+    unclear: list[str] = Field(description="What the prompt leaves open and matters most. At most 2 short questions.")
+
+
 class ConceptDraft(BaseModel):
     codename: str
     one_liner: str

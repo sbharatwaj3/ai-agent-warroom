@@ -413,8 +413,11 @@ class CliProvider:
     default_model: str | None = None
     turn_class: type[Turn]
 
-    def __init__(self) -> None:
-        self.model = os.environ.get(self.model_env) or self.default_model
+    def __init__(self, seat: AgentId | None = None, model: str | None = None, model_label: str = "") -> None:
+        """`seat` is who this is at the table; the class only knows its family."""
+        self.agent_id = seat or type(self).agent_id
+        self.model = model or os.environ.get(self.model_env) or self.default_model
+        self.model_label = model_label
 
     def build_command(
         self, files: Path, schema: dict, *, web_research: bool, effort: str

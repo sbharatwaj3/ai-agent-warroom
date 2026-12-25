@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from crucible.contracts import (
+    FAMILIES,
     GREEK_SLOTS,
     TAG_WORDS,
     AgentId,
@@ -74,6 +75,7 @@ class Agent:
     line: str = ""
     kind: str = "status"  # what `line` is: status, search or stream
     look_up: Search | None = None  # the search behind `line` when kind is search
+    model: str = ""  # its version, such as "Opus 5.6"
     raw: str = ""
 
     @property
@@ -250,8 +252,12 @@ class ArenaState:
     def __init__(self) -> None:
         self.topic = ""
         self.mock = False
+        self.brief: dict = {}  # everything the user filled in
+        self.reading: dict | None = None  # how one model read it
+        self.reader: AgentId | None = None
+        self.read_at = 0.0
         self.recorded_mode = ArenaMode.WARROOM  # whose rules the run was played by, whatever it is staged as
-        self.agents = {a: Agent(a) for a in AgentId}
+        self.agents = {a: Agent(a) for a in FAMILIES}
         self.round_kind: RoundKind | None = None
         self.round_index = 0
         self.round_title = ""
@@ -384,7 +390,16 @@ class ArenaState:
         self.__init__()  # a replay that jumps back starts here: nothing of the old run may survive
         self.last_ms, self.last_at = ms, now
         self.topic, self.mock, self.recorded_mode = clean(p["topic"]), p["mock"], ArenaMode(p["mode"])
-        self.agents = {AgentId(a): Agent(AgentId(a), since=now) for a in p["agents"]}
+        versions = p.get("models", {})
+        self.agents = {AgentId(a): Agent(AgentId(a), since=now, model=versions.get(a, "")) for a in p["agents"]}
+        self.brief = p["brief"]
+
+    def _on_model_reported(self, e: ArenaEvent, p: dict, now: float) -> None:
+        if agent := self._agent(e):
+            agent.model = clean(p["model"])
+
+    def _on_brief_read(self, e: ArenaEvent, p: dict, now: float) -> None:
+        self.reading, self.reader, self.read_at = p, e.agent, now
 
     def _on_round_started(self, e: ArenaEvent, p: dict, now: float) -> None:
         # Scenes from before the previous round are history by now (a replay jump lands here).

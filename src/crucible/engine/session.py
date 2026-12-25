@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from crucible.contracts import (
+    AGENT_NAMES,
     ROUND_INDEX,
     ROUND_TITLES,
     AgentId,
@@ -29,7 +30,7 @@ from crucible.contracts import (
 )
 
 from .answers import RuleBreak
-from .exports import AGENT_NAMES, RunResult
+from .exports import RunResult
 from .staging import HOUSE_RULING, OPENING, RULES, WEB_RULES
 from .steering import Reach, Steering, cancel_and_wait
 from .store import RunStatus, Store
@@ -66,6 +67,7 @@ class LiveSession:
         self.mode = brief.mode
         self.providers = providers
         self.agents = [agent for agent in AgentId if agent in providers]
+        self.models = {a: label for a in self.agents if (label := getattr(providers[a], "model_label", ""))}
         self.store = store
         self.mock = mock
         self.result: RunResult | None = None
@@ -140,6 +142,7 @@ class LiveSession:
             "mock": self.mock,
             "agents": [agent.value for agent in self.agents],
             "brief": self.brief.model_dump(mode="json"),
+            "models": {agent.value: label for agent, label in self.models.items()},
         }
         self._stream.emit("run_started", summary=self.brief.topic, payload=opening)
         for directive in self._steering.directives:
@@ -180,7 +183,7 @@ class LiveSession:
 
     async def _turn(self, agent: AgentId, kind: RoundKind, ask: Ask, attempt: asyncio.Event) -> Any:
         """One agent's result, or None if it failed. Raises only when it is cancelled."""
-        feed = AgentFeed(self._stream, agent, kind, attempt, [c.codename for c in self.concepts])
+        feed = AgentFeed(self._stream, agent, kind, attempt, [c.codename for c in self.concepts], self._note_model)
         state, status = OPENING[kind]
         feed.emit("agent_state", visual_state=state, summary=status)
         limit = self.brief.timeout_seconds_per_turn
@@ -238,6 +241,12 @@ class LiveSession:
         feed.emit("run_error", summary=summary, payload={"fatal": False})
 
     # ------------------------------------------------------------ events and small helpers
+
+    def _note_model(self, agent: AgentId, model: str) -> None:
+        """A CLI said which version it runs. Told once, and only outside the round that hides its writer."""
+        if model and self.models.get(agent) != model and self._kind is not RoundKind.SYNTHESIS:
+            self.models[agent] = model
+            self._emit("model_reported", agent=agent, summary=f"{AGENT_NAMES[agent]} runs {model}", payload={"model": model})
 
     def _emit(self, event_type: EventType, **fields: Any) -> None:
         self._stream.emit(event_type, round_kind=self._kind, **fields)

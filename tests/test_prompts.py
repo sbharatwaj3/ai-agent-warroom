@@ -5,6 +5,7 @@ import pytest
 
 from crucible.contracts import (
     AXES,
+    FAMILIES,
     MODE_RULES,
     AgentId,
     ArenaMode,
@@ -53,7 +54,7 @@ def directive(n, text):
 
 
 def finalists(n=3):
-    authors = list(AgentId)
+    authors = list(FAMILIES)
     return [concept(s, authors[i], f"FINALIST-{i + 1}") for i, s in enumerate("γαε"[:n])]
 
 

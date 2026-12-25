@@ -8,6 +8,7 @@ from pathlib import Path
 from crucible.contracts import AgentId, AgentVisualState
 
 from .base import CliProvider, Turn
+from .catalog import model_label
 
 _WEB_TOOLS = {"WebSearch": ("search", "query"), "WebFetch": ("fetch", "url")}
 
@@ -17,6 +18,8 @@ class ClaudeTurn(Turn):
 
     def feed(self, obj: dict) -> None:
         match obj.get("type"):
+            case "system" if obj.get("subtype") == "init" and obj.get("model"):
+                self.emit("model_reported", payload={"model": model_label(obj["model"])})
             case "stream_event":
                 self._stream(obj.get("event", {}))
             case "assistant":

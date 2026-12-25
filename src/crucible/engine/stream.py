@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from typing import Any
 
 from crucible.contracts import (
@@ -99,19 +100,28 @@ class AgentFeed:
     """
 
     def __init__(
-        self, stream: EventStream, agent: AgentId, kind: RoundKind, attempt: asyncio.Event, codenames: list[str]
+        self,
+        stream: EventStream,
+        agent: AgentId,
+        kind: RoundKind,
+        attempt: asyncio.Event,
+        codenames: list[str],
+        note_model: Callable[[AgentId, str], None] = lambda agent, model: None,
     ) -> None:
         self._stream = stream
         self._agent = agent
         self._kind = kind
         self._attempt = attempt
         self._codenames = codenames
+        self._note_model = note_model
         self._own_concepts = kind in (RoundKind.DIVERGE, RoundKind.MUTATE_OR_KILL)
         self._last_search: tuple[str, str] | None = None
 
     async def __call__(self, event: ArenaEvent) -> None:
         """The provider's callback. Starting and finishing a turn is the engine's to announce."""
-        if event.event_type == "agent_stream_chunk" and not self._own_concepts:
+        if event.event_type == "model_reported":
+            self._note_model(self._agent, event.payload.get("model", ""))
+        elif event.event_type == "agent_stream_chunk" and not self._own_concepts:
             self.emit("agent_stream_chunk", detail=event.detail)
         elif event.event_type == "web_search":
             search = (event.payload.get("kind", "search"), event.url_or_query or "")

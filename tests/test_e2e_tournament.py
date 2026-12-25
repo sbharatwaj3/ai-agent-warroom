@@ -71,7 +71,7 @@ def test_headless_stdout_is_pure_markdown():
     result = runner.invoke(cli.app, ["run", "a topic", "--mock", "--headless", "--speed", "0"])
     assert result.exit_code == 0, result.output
     assert result.stdout.startswith("> **Mock run.**") and "\n# " in result.stdout
-    assert "Red team" in result.stderr
+    assert "Attack" in result.stderr
 
 
 def test_history_export_and_replay_commands(tmp_path):

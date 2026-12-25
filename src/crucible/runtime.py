@@ -2,24 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
+
 from rich.console import Console
 from rich.markup import escape
 
-from .contracts import TAG_WORDS, ArenaEvent, IdeationBrief, RunSession
+from .contracts import AGENT_NAMES, TAG_WORDS, AgentId, ArenaEvent, ArenaMode, IdeationBrief, RunSession
 from .engine.store import Store
 from .engine.tournament import CrucibleEngine
 from .prompts import TemplateCompiler
-from .providers.registry import build_providers
+from .providers.mock_content import DEMO_BRIEF
+from .providers.registry import Pick, build_providers
 
-NAMES = {"claude": "Claude", "gemini": "Gemini", "gpt": "GPT"}
-COLOURS = {"claude": "#F59E0B", "gemini": "#06B6D4", "gpt": "#10B981"}
+COLOURS = {AgentId.CLAUDE: "#E08A63", AgentId.GEMINI: "#06B6D4", AgentId.GPT: "#10B981"}
 
 
-def build_session(brief: IdeationBrief, *, mock: bool = False, speed: float = 1.0) -> CrucibleEngine:
+def build_session(
+    brief: IdeationBrief,
+    *,
+    picks: Sequence[Pick] | None = None,
+    mock: bool = False,
+    speed: float = 1.0,
+    gate: asyncio.Event | None = None,
+) -> CrucibleEngine:
     pause = {"reveal_pause": 0} if mock and speed == 0 else {}
+    providers = build_providers(mock=mock, speed=speed, picks=picks, gate=gate)
     return CrucibleEngine(
-        brief, build_providers(mock=mock, speed=speed), TemplateCompiler(), store=Store(), mock=mock, **pause
+        brief, providers, TemplateCompiler(), store=Store(), mock=mock, read_brief=True, **pause
     )
+
+
+def demo_brief(mode: ArenaMode) -> IdeationBrief:
+    """The demo is scripted, so it always answers the same question."""
+    return DEMO_BRIEF.model_copy(update={"mode": mode})
 
 
 def describe(event: ArenaEvent) -> str | None:
@@ -27,12 +43,14 @@ def describe(event: ArenaEvent) -> str | None:
     p = event.payload
     who = ""
     if event.agent:
-        who = f"[{COLOURS[event.agent.value]}]{NAMES[event.agent.value]:<6}[/] "
+        who = f"[{COLOURS[event.agent.family]}]{AGENT_NAMES[event.agent]:<6}[/] "
     slot = f"[bold]{event.target_slot}[/]"
     match event.event_type:
         case "round_started":
             again = "  (restarted)" if p["restart"] else ""
             return f"\n[bold]Round {p['index']} of 5  {escape(p['title'])}[/]{again}"
+        case "brief_read":
+            return f"  {who}read your prompt as: {escape(p['ask'])}"
         case "web_search":
             return f"  {who}[dim]{p['kind']}  {escape(event.url_or_query or '')}[/]"
         case "pitch_submitted":

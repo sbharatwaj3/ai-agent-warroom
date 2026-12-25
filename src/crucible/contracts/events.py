@@ -7,7 +7,10 @@ visible, because the UI stages them.
 
 Payload per event_type (every key always present):
 
-run_started       {run_id, topic, mode, mock: bool, agents: [agent...], brief: {...}}
+run_started       {run_id, topic, mode, mock: bool, agents: [agent...], brief: {...},
+                   models: {agent: "Opus 5.6"}}   (missing in recordings from before versions were shown)
+model_reported    {model}               agent; the exact version, once its CLI has said it
+brief_read        {ask, audience, must: [..], avoid: [..], unclear: [..]}   agent=who read it; for the viewer only
 round_started     {index: 1..5 (cross_exam is 3), title, restart: bool}
 rule_triggered    {}                    rule set; summary = short text for the chip
 agent_state       {}                    agent + visual_state; summary = status line
@@ -49,6 +52,8 @@ from .models import AgentId, RoundKind, RuleCode
 
 EventType = Literal[
     "run_started",
+    "model_reported",
+    "brief_read",
     "round_started",
     "rule_triggered",
     "agent_state",

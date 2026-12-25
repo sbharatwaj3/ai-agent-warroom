@@ -10,6 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from crucible.contracts import (
+    AGENT_NAMES,
     TAG_WORDS,
     AgentId,
     ArenaEvent,
@@ -23,7 +24,6 @@ from crucible.contracts import (
 
 from .scoring import Tally, killing_attack, ranking
 
-AGENT_NAMES = {AgentId.CLAUDE: "Claude", AgentId.GEMINI: "Gemini", AgentId.GPT: "GPT"}
 MOCK_NOTICE = "> **Mock run.** Scripted stand-ins wrote this, not real models. Do not act on it.\n\n"
 
 
@@ -34,6 +34,7 @@ class RunResult(BaseModel):
     brief: IdeationBrief
     mock: bool
     agents: list[AgentId]
+    models: dict[AgentId, str] = {}  # the version each one ran, where known
     started_at: str
     duration_ms: int
     concepts: list[ConceptPitch]
@@ -178,7 +179,7 @@ def _metadata(result: RunResult) -> str:
             f"Domain: {_line(brief.domain)}",
             *(f"Constraint: {_line(c)}" for c in brief.constraints),
             f"Mode: {brief.mode.value}, web research {'on' if brief.web_research else 'off'}",
-            f"Debaters: {', '.join(_name(a) for a in result.agents)}",
+            f"Debaters: {', '.join(_versioned(a, result) for a in result.agents)}",
             f"Idea by {_name(result.blueprint.origin_agent)}, blueprint by "
             + (_name(result.written_by) if result.written_by else "the engine"),
             f"Started {result.started_at}, took {seconds // 60} min {seconds % 60} s",
@@ -223,6 +224,11 @@ def _transcript(result: RunResult, events: list[ArenaEvent]) -> str:
 
 def _name(agent: AgentId | None) -> str:
     return AGENT_NAMES[agent] if agent else "Unknown"
+
+
+def _versioned(agent: AgentId, result: RunResult) -> str:
+    version = result.models.get(agent)
+    return f"{_name(agent)} ({version})" if version else _name(agent)
 
 
 def _verdict(attack: AttackRecord) -> str:

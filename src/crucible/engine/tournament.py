@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from crucible.contracts import (
+    AGENT_NAMES,
     GREEK_SLOTS,
     MODE_RULES,
     MUTATION_HEAL,
@@ -19,7 +20,9 @@ from crucible.contracts import (
     AgentId,
     AgentProvider,
     AgentVisualState,
+    ArenaEvent,
     AttackRecord,
+    BriefReading,
     ChampionBlueprint,
     ChampionSynthesisResponse,
     ConceptPitch,
@@ -38,9 +41,10 @@ from crucible.contracts import (
 )
 
 from . import answers, scoring
-from .exports import AGENT_NAMES, RunResult, blueprint_from_pitch, write_files
+from .exports import RunResult, blueprint_from_pitch, write_files
 from .session import Ask, LiveSession, Unplayable
-from .store import Store
+from .steering import cancel_and_wait
+from .store import Store, default_runs_dir
 
 log = logging.getLogger(__name__)
 ASSEMBLED = "so it is assembled from the champion's own pitch"
@@ -54,17 +58,19 @@ class CrucibleEngine(LiveSession):
         compiler: PromptCompiler,
         *,
         store: Store | None = None,
-        runs_dir: Path = Path("crucible_runs"),
+        runs_dir: Path | None = None,
         mock: bool = False,
         seed: int | None = None,
         reveal_pause: float = 0.35,
+        read_brief: bool = False,
     ) -> None:
         """Without a store the run is kept in memory only; the exported files are written either way."""
         super().__init__(brief, providers, store or Store(Path(":memory:")), mock=mock)
         self.rules = MODE_RULES[brief.mode]
         self.compiler = compiler
-        self.runs_dir = runs_dir
+        self.runs_dir = runs_dir or default_runs_dir()
         self.reveal_pause = reveal_pause
+        self.read_brief = read_brief
         self.attacks: list[AttackRecord] = []
         self._rng = random.Random(seed)
         self._answered: dict[str, tuple[str, list[str]]] = {}  # survivor -> most useful attack, all answered
@@ -72,6 +78,31 @@ class CrucibleEngine(LiveSession):
     # ------------------------------------------------------------ the tournament
 
     async def _play(self) -> None:
+        reading = asyncio.create_task(self._read_brief()) if self.read_brief else None
+        try:
+            await self._rounds()
+        finally:
+            if reading:
+                await cancel_and_wait(reading)
+
+    async def _read_brief(self) -> None:
+        """One quick call, beside round 1 and never in its way: how a model read the prompt, for the viewer."""
+        reader = self.agents[0]
+
+        async def ignore(_event: ArenaEvent) -> None: ...
+
+        try:
+            reading = await self.providers[reader].invoke_structured(
+                prompt=self.compiler.read_brief(self.brief), response_model=BriefReading, web_research=False,
+                effort="low", timeout_seconds=90, on_event=ignore,
+            )
+        except Exception as error:  # nice to have: without it the screen shows the user's own words only
+            log.warning("the prompt could not be read back: %s", error)
+            return
+        if self._kind is RoundKind.DIVERGE:  # later it would interrupt the debate
+            self._emit("brief_read", agent=reader, summary=reading.ask, payload=reading.model_dump())
+
+    async def _rounds(self) -> None:
         await self._diverge()
         await self._red_team()
         await self._mutate_or_kill()
@@ -83,8 +114,15 @@ class CrucibleEngine(LiveSession):
 
     async def _diverge(self) -> None:
         def asks(directives: list[UserDirective]) -> dict[AgentId, Ask]:
-            prompt = self.compiler.diverge(self.brief, directives)
-            return {agent: Ask(prompt, DivergeResponse, read=lambda answer: answer) for agent in self.agents}
+            clones = {a.family for a in self.agents if a.seat > 1}
+            return {
+                agent: Ask(
+                    self.compiler.diverge(self.brief, directives, agent.seat if agent.family in clones else 0),
+                    DivergeResponse,
+                    read=lambda answer: answer,
+                )
+                for agent in self.agents
+            }
 
         pitched = await self._round(RoundKind.DIVERGE, asks)
         if len(pitched) < 2:
@@ -358,6 +396,7 @@ class CrucibleEngine(LiveSession):
             brief=self.brief,
             mock=self.mock,
             agents=self.agents,
+            models=dict(self.models),
             started_at=self._started_at,
             duration_ms=self._stream.now_ms(),
             concepts=self.concepts,

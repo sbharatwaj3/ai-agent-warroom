@@ -191,7 +191,7 @@ class Store:
             "UPDATE runs SET champion = ?, winner = ?, export_dir = ?, result = ? WHERE run_id = ?",
             (blueprint.codename, blueprint.origin_agent.value, result.export_dir, result.model_dump_json(), run_id),
         )
-        if result.mock:
+        if result.mock or any(agent.seat > 1 for agent in result.agents):  # beating yourself proves nothing
             return
         dead = [c.slot_id for c in result.concepts if not c.alive]
         killers = [blow.attacker for slot in dead if (blow := killing_attack(slot, result.attacks))]
@@ -207,12 +207,17 @@ class Store:
             self._db.execute("INSERT INTO agent_stats VALUES (?, ?, ?, ?, ?, ?)", (run_id, agent.value, *stats))
 
 
+def default_runs_dir() -> Path:
+    """One place, whatever folder the command was typed in."""
+    return Path(os.environ.get("CRUCIBLE_RUNS") or Path.home() / "warroom")
+
+
 def export_run(store: Store, run_id: str, folder: Path | None = None) -> Path:
     """Write the four files, by default where the run first put them."""
     result = store.load_result(run_id)
     if result is None:
         status = next((r.status for r in store.list_runs() if r.run_id == run_id), "unknown")
         raise LookupError(f"Run {run_id} is {status}, so it has no champion to export.")
-    folder = folder or Path(result.export_dir or f"crucible_runs/{run_id}")
+    folder = folder or Path(result.export_dir or default_runs_dir() / run_id)
     write_files(result, store.load_events(run_id), folder)
     return folder

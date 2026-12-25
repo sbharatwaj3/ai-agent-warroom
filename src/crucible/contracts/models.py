@@ -16,9 +16,31 @@ AXES = ("originality", "utility", "spine", "focus")
 
 
 class AgentId(str, Enum):
+    """A seat at the table. A family debating itself takes its second and third seats too."""
+
     CLAUDE = "claude"
+    CLAUDE_2 = "claude-2"
+    CLAUDE_3 = "claude-3"
     GEMINI = "gemini"
+    GEMINI_2 = "gemini-2"
+    GEMINI_3 = "gemini-3"
     GPT = "gpt"
+    GPT_2 = "gpt-2"
+    GPT_3 = "gpt-3"
+
+    @property
+    def family(self) -> AgentId:
+        return AgentId(self.value.partition("-")[0])
+
+    @property
+    def seat(self) -> int:
+        """1, 2 or 3 within its family."""
+        return int(self.value.partition("-")[2] or 1)
+
+
+FAMILIES = (AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT)
+_FAMILY_NAMES = {AgentId.CLAUDE: "Claude", AgentId.GEMINI: "Gemini", AgentId.GPT: "GPT"}
+AGENT_NAMES = {a: _FAMILY_NAMES[a.family] + (f" {a.seat}" if a.seat > 1 else "") for a in AgentId}
 
 
 class ArenaMode(str, Enum):

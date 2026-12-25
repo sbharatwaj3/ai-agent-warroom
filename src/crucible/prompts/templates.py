@@ -58,6 +58,22 @@ You are one of several independent entrants in CRUCIBLE, a contest that ends wit
 
 Write the concept that makes someone who knows this field well stop and ask why nobody has done it."""
 
+# When one family fills every seat, the same prompt would bring the same idea three times.
+ANGLES = (
+    "The other entrants think much like you do, so your first ideas are also theirs. Your way in is the PERSON: begin with one real person on one bad day in this situation, minute by minute, and build from the moment nobody helps them with.",
+    "The other entrants think much like you do, so your first ideas are also theirs. Your way in is the MECHANISM: begin with something that works surprisingly well in an unrelated field, a physical process, a game rule, a trade custom, and ask what it would do here.",
+    "The other entrants think much like you do, so your first ideas are also theirs. Your way in is the ASSUMPTION: list what everybody who works on this takes for granted, pick the one most likely to be wrong, and build what becomes possible without it.",
+)
+
+READ_TASK = """\
+# Read this brief back
+
+Someone wrote the brief below. Several entrants are about to propose ideas for it. Say how you read it, so that the writer can spot a misunderstanding before it costs them anything.
+
+- Use plain, short words. Do not propose ideas, praise the brief or repeat it word for word.
+- `must` and `avoid`: what the writer said, plus what clearly follows from it. Never invent a wish. Leave out what is generic.
+- `unclear`: the gaps whose answer would change which ideas are good. An empty list is fine when the brief is clear."""
+
 DIVERGE_TASK = """\
 ## How to work
 
@@ -397,7 +413,10 @@ def _assemble(
 class TemplateCompiler:
     """Implements contracts.PromptCompiler. Never reads `author`, `attacker` or `voter`."""
 
-    def diverge(self, brief: IdeationBrief, directives: list[UserDirective]) -> str:
+    def read_brief(self, brief: IdeationBrief) -> str:
+        return _join(READ_TASK, _render_brief(brief))
+
+    def diverge(self, brief: IdeationBrief, directives: list[UserDirective], seat: int = 0) -> str:
         if brief.web_research:
             scout = "Search before you invent. Find out what people in this field use today, what they complain about in forums, reviews and issue trackers, what was tried and abandoned, and what became possible in the last two years. Use the words practitioners use, which are often not the words of the brief."
             self_check = "Search for what it does, not what you call it, in at least two phrasings."
@@ -407,7 +426,8 @@ class TemplateCompiler:
             self_check = "Ask what already does this under another name."
             cited = "names only, no links, and only things you are sure exist. An empty list is better than a guess."
         task = DIVERGE_TASK.format(scout=scout, self_check=self_check, fields=FIELD_GUIDE.format(cited=cited))
-        return _assemble(RoundKind.DIVERGE, brief, directives, DIVERGE_TITLE, "", task)
+        title = _join(DIVERGE_TITLE, ANGLES[seat - 1]) if seat else DIVERGE_TITLE
+        return _assemble(RoundKind.DIVERGE, brief, directives, title, "", task)
 
     def red_team(
         self, brief: IdeationBrief, directives: list[UserDirective], targets: list[ConceptPitch]

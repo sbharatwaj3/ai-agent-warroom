@@ -15,10 +15,12 @@ from typing import TypeVar
 from pydantic import BaseModel
 
 from crucible.contracts import (
+    FAMILIES,
     AgentId,
     AgentVisualState,
     ArenaEvent,
     AttackDraft,
+    BriefReading,
     ChampionSynthesisResponse,
     ConceptDraft,
     CrossExamResponse,
@@ -42,6 +44,7 @@ from .mock_content import (
     LANDSCAPE,
     PREFERENCES,
     RATIONALE,
+    READING,
     REJECTED,
     SEARCHES,
     THOUGHTS,
@@ -52,6 +55,7 @@ T = TypeVar("T", bound=BaseModel)
 
 # Seconds at speed 1; a whole run (one of each, plus cross-exam) lands between 60 and 90.
 _DURATION = {
+    "BriefReading": 5,
     "DivergeResponse": 22,
     "RedTeamResponse": 19,
     "MutateKillResponse": 16,
@@ -113,8 +117,14 @@ def _draft(name: str, **changes: str) -> ConceptDraft:
 
 
 class MockProvider:
-    def __init__(self, agent_id: AgentId, *, speed: float = 1.0, seed: int = 7):
-        self.agent_id, self.speed, self.seed = agent_id, speed, seed
+    def __init__(
+        self, agent_id: AgentId, *, speed: float = 1.0, seed: int = 7, model_label: str = "",
+        gate: asyncio.Event | None = None,
+    ):
+        """While `gate` is clear the performance holds its breath: a demo waits for whoever is reading."""
+        self.agent_id, self.speed, self.seed, self.model_label, self.gate = agent_id, speed, seed, model_label, gate
+        # The script has three parts. When one family fills the table, each seat still gets a part of its own.
+        self.part = FAMILIES[(FAMILIES.index(agent_id.family) + agent_id.seat - 1) % 3]
         self._calls = 0
         self._sleep = asyncio.sleep
 
@@ -141,8 +151,8 @@ class MockProvider:
 
     async def _perform(self, kind, readable, web_research, rng, on_event) -> None:
         """Stream a believable turn: think, search, think, write."""
-        thoughts = list(THOUGHTS[self.agent_id][kind])
-        searches = list(SEARCHES[self.agent_id][kind]) if web_research else []
+        thoughts = list(THOUGHTS[self.part].get(kind, [""]))
+        searches = list(SEARCHES[self.part].get(kind, [])) if web_research else []
         steps: list[tuple[str, dict]] = []
 
         def state(visual: AgentVisualState, summary: str) -> None:
@@ -168,31 +178,36 @@ class MockProvider:
             say(text)
         state(AgentVisualState.DONE, "done")
 
-        length, lead = _PACE[self.agent_id]
+        length, lead = _PACE[self.part]
         total = _DURATION[kind] * length * rng.uniform(0.96, 1.0)
         weights = [rng.uniform(0.5, 1.5) for _ in steps]
         scale = total * (1 - lead) / sum(weights)
         for i, ((event_type, fields), weight) in enumerate(zip(steps, weights, strict=True)):
             delay = weight * scale + (total * lead if i == 0 else 0)
             await self._sleep(delay / self.speed if self.speed > 0 else 0)
+            if self.gate:
+                await self.gate.wait()
             await on_event(ArenaEvent(timestamp_ms=0, event_type=event_type, agent=self.agent_id, **fields))
 
     # One method per response model, named after it. Each returns (answer, text to stream while writing).
 
+    def _BriefReading(self, prompt, rng):
+        return BriefReading(**READING), []
+
     def _DivergeResponse(self, prompt, rng):
-        mine = [name for name, c in CONCEPTS.items() if c["author"] == self.agent_id]
+        mine = [name for name, c in CONCEPTS.items() if c["author"] == self.part]
         answer = DivergeResponse(
-            landscape_notes=LANDSCAPE[self.agent_id], rejected_ideas=REJECTED[self.agent_id],
+            landscape_notes=LANDSCAPE[self.part], rejected_ideas=REJECTED[self.part],
             concepts=[_draft(name) for name in mine], directive_compliance=_directives(prompt),
         )
-        readable = [LANDSCAPE[self.agent_id], "Rejected: " + REJECTED[self.agent_id][0]]
+        readable = [LANDSCAPE[self.part], "Rejected: " + REJECTED[self.part][0]]
         readable += [c.demo_moment for c in answer.concepts]
         return answer, readable
 
     def _RedTeamResponse(self, prompt, rng):
         attacks = []
         for slot, name in _concepts_in(prompt).items():
-            if canned := ATTACKS.get((self.agent_id, name)):
+            if canned := ATTACKS.get((self.part, name)):
                 severity, tag, argument, fix, evidence, _, _ = canned
             else:
                 severity, tag, evidence = "MAJOR", "SHALLOW_SPINE", []
@@ -208,7 +223,7 @@ class MockProvider:
         slots = list(own)
         killed = find_doomed_slot(prompt) or next((s for s in slots if own[s] in WEAK), slots[-1])
         survivor = next((s for s in slots if s != killed), killed)
-        name = own[survivor] if own[survivor] in CONCEPTS else "Chesterton"
+        name = own[survivor] if own[survivor] in CONCEPTS else "Porch Light"
         concept = CONCEPTS[name]
         hits = [a for a in _attacks_in(prompt) if a[1] == survivor]
         mutations = [
@@ -245,7 +260,7 @@ class MockProvider:
 
     def _FinalsVoteResponse(self, prompt, rng):
         field = _concepts_in(prompt)
-        order = PREFERENCES[self.agent_id]
+        order = PREFERENCES[self.part]
         ranked = sorted(field, key=lambda s: order.index(field[s]) if field[s] in order else len(order))
         scores = []
         for slot, name in field.items():
@@ -253,9 +268,9 @@ class MockProvider:
             originality, utility, spine, focus = (min(10, max(1, v + rng.choice((-1, 0, 0)))) for v in base)
             scores.append(SlotScores(slot=slot, originality=originality, utility=utility, spine=spine,
                                      focus=focus))
-        best = CONCEPTS.get(field[ranked[0]]) or CONCEPTS["Chesterton"]
+        best = CONCEPTS.get(field[ranked[0]]) or CONCEPTS["Porch Light"]
         first, second, third = (ranked + [""])[:3]
-        rationale = RATIONALE[self.agent_id].format(name=field[first] or first, strength=best["strength"])
+        rationale = RATIONALE[self.part].format(name=field[first] or first, strength=best["strength"])
         answer = FinalsVoteResponse(
             first_place_slot=first, second_place_slot=second, third_place_slot=third, scores=scores,
             decisive_rationale=rationale, must_fix_before_build=best["flaw"],
@@ -267,7 +282,7 @@ class MockProvider:
         # The champion's section comes first in a synthesis prompt.
         name = next((n for n in _concepts_in(prompt).values() if n), None)
         if not name:
-            name = min((n for n in CONCEPTS if n in prompt), key=prompt.find, default="Chesterton")
+            name = min((n for n in CONCEPTS if n in prompt), key=prompt.find, default="Porch Light")
         answer = _blueprint(name, _directives(prompt))
         return answer, [answer.executive_pitch, answer.why_it_won]
 
@@ -286,7 +301,7 @@ def _blueprint(name: str, directives: list[str]) -> ChampionSynthesisResponse:
 {c["mutated_one_liner"]}
 
 ## Stack
-{c["stack"]}. Everything runs on the user's machine; there is no hosted service and no account.
+{c["stack"]}. Keep it this small: no accounts and no server you have to look after.
 
 ## Data flow
 ```
@@ -304,13 +319,13 @@ This is the piece to build first. If it cannot be made to work, nothing else is 
 {bullets(f"- **{v[0]} / {v[1]}**: {v[2]}{chr(10)}  - Requirement: {v[3]} {c['mutations'].get(a, '')}" for a, v in fixes)}
 
 ## Failure behaviour
-- A step that cannot finish says which step, why and what the user can do next.
-- Cancelling leaves the user's files exactly as they were and removes every temporary artefact.
-- When the tool does not know, it says so. It never fills a gap with a plausible guess.
+- When something goes wrong it says what happened and what to do next, in plain words.
+- If one person does nothing, nothing bad happens and nobody is told.
+- When it does not know, it says so. It never guesses about people.
 
 ## Deliberately not in version one
-- Accounts, sync, a web dashboard or telemetry.
-- Plugins and configuration beyond what the milestones below need.
+- Accounts, statistics or anything that counts how often people talk.
+- Settings beyond what the steps below need.
 - Any feature whose only job is to look impressive in a screenshot.
 """
     build = f"""You are building **{name}**: {c["mutated_one_liner"]}
@@ -343,16 +358,15 @@ Write each of these as an automated test before the code that satisfies it.
 ## Working rules
 - Test first. Watch every test fail for the right reason before making it pass.
 - Keep each component usable from a plain function call, with no UI needed to exercise it.
-- No silent fallbacks: an unsupported case produces a clear message and a non-zero exit.
-- Record how long the main action takes and keep it in the test output.
+- When a case is not supported, say so clearly instead of failing silently.
+- Try every milestone with two real people before starting the next one.
 
 ## Known risk to resolve early
 {c["flaw"]}
 
 ## Definition of done
-A person who has never seen the project installs it with one command, runs it on their own work and
-reaches the moment described above in under five minutes, without reading more than the README's
-first screen. Every acceptance test passes on a clean machine.
+Two people who have never seen it reach the moment described above on their first evening, without
+help and without reading instructions. Every acceptance test passes on a fresh phone.
 """
     return ChampionSynthesisResponse(
         codename=name,

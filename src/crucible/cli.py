@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.table import Column, Table
 
 from . import runtime
-from .contracts import ArenaMode, IdeationBrief
+from .contracts import AGENT_NAMES, ArenaMode, IdeationBrief
 from .engine.replay import ReplaySession
 from .engine.store import Store, export_run
 from .providers.registry import build_providers, run_doctor
@@ -50,11 +50,11 @@ def doctor() -> None:
     table = Table("Model", "Status", "Time", "Binary", box=None, pad_edge=False)
     for h in report:
         status = "[green]ready[/]" if h.ok else "[red]not ready[/]"
-        table.add_row(runtime.NAMES[h.agent.value], status, f"{h.latency_ms / 1000:.1f}s", h.binary_found or "not found")
+        table.add_row(AGENT_NAMES[h.agent], status, f"{h.latency_ms / 1000:.1f}s", h.binary_found or "not found")
     console.print(table)
     for h in report:
         if not h.ok:
-            console.print(f"\n{runtime.NAMES[h.agent.value]}: {h.error}", markup=False)
+            console.print(f"\n{AGENT_NAMES[h.agent]}: {h.error}", markup=False)
             if h.fix:
                 console.print(f"  Fix: {h.fix}", markup=False)
     ready = sum(h.ok for h in report)
@@ -142,7 +142,7 @@ def history() -> None:
         return
     table = Table(Column("Run", no_wrap=True), "Topic", "Mode", "Champion", "Origin", box=None, pad_edge=False)
     for r in runs:
-        origin = runtime.NAMES[r.winner.value] if r.winner else ""
+        origin = AGENT_NAMES[r.winner] if r.winner else ""
         outcome = r.champion or {"running": "unfinished"}.get(r.status, r.status)
         table.add_row(r.run_id.split("_")[0], r.topic, r.mode.value + (" (mock)" if r.mock else ""), outcome, origin)
     console.print(table)
@@ -151,7 +151,7 @@ def history() -> None:
     if any(row.runs for row in rows):
         for row in rows:
             counts = (row.concepts_killed, row.fatal_attacks_landed, row.champions_saved)
-            board.add_row(runtime.NAMES[row.agent.value], str(row.runs), str(row.wins), f"{row.win_rate:.0%}",
+            board.add_row(AGENT_NAMES[row.agent], str(row.runs), str(row.wins), f"{row.win_rate:.0%}",
                           *map(str, counts))
         console.print()
         console.print(board)

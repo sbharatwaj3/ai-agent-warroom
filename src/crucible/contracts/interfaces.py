@@ -49,7 +49,11 @@ class AgentProvider(Protocol):
 class PromptCompiler(Protocol):
     """Pure functions from arena state to prompt text. Never include author or attacker identity."""
 
-    def diverge(self, brief: IdeationBrief, directives: list[UserDirective]) -> str: ...
+    def read_brief(self, brief: IdeationBrief) -> str: ...
+
+    def diverge(self, brief: IdeationBrief, directives: list[UserDirective], seat: int = 0) -> str:
+        """`seat` 1..3 gives each of several debaters from one family its own angle; 0 gives none."""
+        ...
 
     def red_team(
         self, brief: IdeationBrief, directives: list[UserDirective], targets: list[ConceptPitch]

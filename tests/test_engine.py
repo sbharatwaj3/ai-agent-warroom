@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from crucible.contracts import (
+    FAMILIES,
     MODE_RULES,
     AgentId,
     AgentVisualState,
@@ -789,7 +790,7 @@ class StubCompiler:
         lines += [doomed_marker(doomed)] if doomed else []
         return "\n".join(lines)
 
-    def diverge(self, brief, directives):
+    def diverge(self, brief, directives, seat=0):
         return self._prompt(RoundKind.DIVERGE, directives)
 
     def red_team(self, brief, directives, targets):
@@ -925,7 +926,7 @@ class Arena:
     """One engine with its stubs, plus shortcuts for asking what happened."""
 
     def __init__(
-        self, store, runs_dir, *, mode=ArenaMode.WARROOM, agents=tuple(AgentId), seed=7, web=True, brief=None, **kw
+        self, store, runs_dir, *, mode=ArenaMode.WARROOM, agents=tuple(FAMILIES), seed=7, web=True, brief=None, **kw
     ):
         self.store = store
         self.compiler = StubCompiler()
@@ -987,7 +988,7 @@ def arena(store, tmp_path):
 
 CONCEPT_FATE = {"codename", "one_liner", "integrity"}
 PAYLOAD_KEYS = {
-    "run_started": {"run_id", "topic", "mode", "mock", "agents", "brief"},
+    "run_started": {"run_id", "topic", "mode", "mock", "agents", "brief", "models"},
     "round_started": {"index", "title", "restart"},
     "rule_triggered": set(),
     "agent_state": set(),
@@ -999,6 +1000,8 @@ PAYLOAD_KEYS = {
         "integrity_before", "integrity_after",
     },
     "concept_killed": CONCEPT_FATE | {"reason"},
+    "model_reported": {"model"},
+    "brief_read": {"ask", "audience", "must", "avoid", "unclear"},
     "concept_mutated": CONCEPT_FATE | {"mutation_log"},
     "tribunal_ruling": {
         "attack_id", "ruling", "reasoning", "exhibit_url", "verdict_tag", "killing_argument", "prosecutor",
@@ -1185,7 +1188,7 @@ async def test_nothing_before_the_unmask_reveals_an_author(arena):
     synthesis = [e for e in early if e.round_kind == RoundKind.SYNTHESIS]
     assert {e.event_type for e in synthesis} == {"round_started", "rule_triggered", "agent_state", "web_search"}
     assert {(e.agent, e.visual_state) for e in synthesis if e.agent} == {
-        (agent, AgentVisualState.DRAFTING) for agent in AgentId
+        (agent, AgentVisualState.DRAFTING) for agent in FAMILIES
     }
 
 
@@ -1200,7 +1203,7 @@ async def test_slot_order_and_labels_do_not_track_authors(arena):
         fates = [e.event_type for e in a.of("concept_killed", "concept_mutated")]
         assert fates == ["concept_killed"] * 3 + ["concept_mutated"] * 3  # never paired by author
     assert reshuffled > 4  # labels do not just repeat the slot order
-    assert len(orders) > 6 and champions == set(AgentId)
+    assert len(orders) > 6 and champions == set(FAMILIES)
 
 
 async def test_the_compiler_never_receives_an_identity(arena):
@@ -1283,7 +1286,7 @@ def texts_in(value):
 
 @pytest.mark.parametrize("mode", list(ArenaMode))
 async def test_with_real_prompts_no_agent_is_seen_saying_its_own_concept(store, tmp_path, mode):
-    providers = {agent: MockProvider(agent, speed=0) for agent in AgentId}
+    providers = {agent: MockProvider(agent, speed=0) for agent in FAMILIES}
     brief = IdeationBrief(topic="Tools for programmers", mode=mode)
     engine = CrucibleEngine(
         brief, providers, TemplateCompiler(), store=store, runs_dir=tmp_path / "runs", mock=True, seed=3, reveal_pause=0
@@ -1293,7 +1296,7 @@ async def test_with_real_prompts_no_agent_is_seen_saying_its_own_concept(store, 
     assert_well_formed(events)
     assert not [e for e in events if e.event_type == "run_error"]
 
-    own = {agent: set() for agent in AgentId}
+    own = {agent: set() for agent in FAMILIES}
     pitches = {e.target_slot: e.payload for e in events if e.event_type == "pitch_submitted"}
     for c in engine.result.concepts:
         # Not its citations: pages it opened are shown live by design, and no pitch event carries them.
@@ -1483,7 +1486,7 @@ async def test_soft_directive_during_the_finals_reaches_synthesis(arena):
 
 @pytest.mark.parametrize("hard", [False, True])
 async def test_directive_during_synthesis(arena, hard):
-    a = arena(**{agent.value: {"block": {RoundKind.SYNTHESIS: 1}} for agent in AgentId})
+    a = arena(**{agent.value: {"block": {RoundKind.SYNTHESIS: 1}} for agent in FAMILIES})
     run = a.start()
     writers = [asyncio.create_task(p.blocked.wait()) for p in a.providers.values()]
     await asyncio.wait(writers, return_when=asyncio.FIRST_COMPLETED)
@@ -1635,7 +1638,7 @@ async def test_a_directive_after_the_end_waits_its_turn_behind_a_slow_ui(arena):
 # ---------------------------------------------------------------- tournament: failures
 
 
-@pytest.mark.parametrize("agent", list(AgentId))
+@pytest.mark.parametrize("agent", list(FAMILIES))
 @pytest.mark.parametrize("kind", list(RoundKind))
 async def test_run_survives_one_provider_failing_in_any_round(arena, store, kind, agent):
     script = {"script": {kind: ProviderError("the login expired")}}
@@ -1725,7 +1728,7 @@ async def test_a_validation_error_cannot_quote_the_answer_in_round_3(arena):
 
 
 async def test_when_the_authors_attempt_fails_the_runner_up_writes(arena):
-    a = arena(**{agent.value: {"script": {RoundKind.SYNTHESIS: ProviderError("down")}} for agent in AgentId})
+    a = arena(**{agent.value: {"script": {RoundKind.SYNTHESIS: ProviderError("down")}} for agent in FAMILIES})
     asked = []
     for agent, provider in a.providers.items():
         real = provider._chat
@@ -1828,7 +1831,7 @@ async def test_an_engine_bug_ends_the_run_with_a_message(arena, store):
 
 
 async def test_cancelling_the_run_cleans_up_and_marks_it_aborted(arena, store):
-    a = arena(**{agent.value: {"block": {RoundKind.RED_TEAM: 1}} for agent in AgentId})
+    a = arena(**{agent.value: {"block": {RoundKind.RED_TEAM: 1}} for agent in FAMILIES})
     run = a.start()
     for provider in a.providers.values():
         await provider.blocked.wait()
@@ -1977,7 +1980,7 @@ async def test_mock_runs_are_flagged_and_stay_off_the_leaderboard(arena, store):
     assert store.list_runs()[0].mock
     assert store.leaderboard() == []
     await arena().run()
-    assert {s.agent for s in store.leaderboard()} == set(AgentId)
+    assert {s.agent for s in store.leaderboard()} == set(FAMILIES)
 
 
 def test_rule_chips_fit_where_they_are_shown():
