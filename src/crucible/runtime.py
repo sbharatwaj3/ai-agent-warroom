@@ -57,7 +57,7 @@ def describe(event: ArenaEvent) -> str | None:
             return f"  {slot} [bold]{escape(p['codename'])}[/]  {escape(p['one_liner'])}"
         case "attack_beam":
             tag = TAG_WORDS[p["verdict_tag"]]
-            return f"  {who}hits {slot}  [red]{tag}[/] ({p['severity'].lower()})  integrity {p['integrity_after']}"
+            return f"  {who}hits {slot}  [red]{tag}[/] ({p['severity'].lower()})  health {p['integrity_after']}"
         case "concept_killed":
             return f"  {slot} [red]dies[/]  {escape(p['codename'])}: {escape(p['reason'])}"
         case "concept_mutated":
