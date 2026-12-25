@@ -59,7 +59,7 @@ class Animated(ModeScreen):
     """Runs a frame timer only while its picture moves, and looks once a second otherwise."""
 
     animating = False
-    _fast = _slow = None  # the timers exist once the screen is mounted
+    _fast = _slow = _due = None  # the timers exist once the screen is mounted
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -90,9 +90,14 @@ class Animated(ModeScreen):
         if self._fast is None:
             return
         if self.app.still:
-            self.tick()
+            if not self._due:  # a flood of events is one picture
+                self._due = self.set_timer(0.1, self._draw_due)
         elif not self.animating:
             self._fast.resume()
+
+    def _draw_due(self) -> None:
+        self._due = None
+        self.tick()
 
     def on_screen_suspend(self) -> None:
         if self._fast is None:
@@ -110,21 +115,13 @@ class Animated(ModeScreen):
 class StageView(CanvasView):
     """The stage of the active mode."""
 
+    SMALLEST = (80, 18)
+
     def paint(self, canvas: Canvas) -> None:
-        view, theme = self.app.view(), THEMES[self.app.mode]
-        if canvas.w < 80 or canvas.h < 18:
-            canvas.clear(theme.bg)
-            centre(canvas, 0, canvas.w, canvas.h // 2, "This needs a window of 100 by 30", theme.text)
-            return
-        try:
-            STAGES[self.app.mode].draw(canvas, view)
-        except Exception as error:  # a drawing bug must not end a ten-minute run
-            self.log.error(f"cannot draw {self.app.mode.value}: {error!r}")
-            canvas.clear(theme.bg)
-            words = "This moment could not be drawn. The run goes on; m shows it another way."
-            centre(canvas, 0, canvas.w, canvas.h // 2, words, theme.text)
+        view = self.app.view()
+        STAGES[self.app.mode].draw(canvas, view)
         if view.s.fatal:
-            self._stopped(canvas, view.s.fatal, theme)
+            self._stopped(canvas, view.s.fatal, THEMES[self.app.mode])
 
     @staticmethod
     def _stopped(c: Canvas, message: str, theme) -> None:
@@ -173,21 +170,41 @@ class ArenaScreen(Animated):
         self.tick()
 
     def _can_whisper(self) -> bool:
-        return self.app.replay is None and not self.app.state.finished
+        return self.app.reveal_waits or self.app.replay is None and not self.app.state.finished
 
     def keys(self) -> list[tuple[str, str]]:
         if isinstance(self.focused, WhisperBar):
-            return [("Enter", "ask from the next round"), ("!text", "restart this round with it"), ("Esc", "back")]
+            return self._typing_keys()
         app = self.app
-        out = [("/", "whisper")] if self._can_whisper() else []
+        out = [("/", "add a rule")] if self._can_whisper() else []
         if app.replay:
-            out += [("p", "resume" if app.replay.paused else "pause"), ("+ −", "speed"), ("n", "next round")]
+            out += [("p", "resume" if app.replay.paused else "pause"), ("+ −", "speed")]
+            out += [("n", "next round")] if self._round_ahead() else []
         if app.state.unmasked:
             out.append(("b", "blueprint"))
         out.append(("m", f"mode: {MODE_NAMES[app.mode].lower()}"))
         if dead := len(app.state.graveyard()):
             out.append(("g", f"graveyard {dead}"))
         return [*out, ("t", "transcript"), ("q", "quit")]
+
+    def _typing_keys(self) -> list[tuple[str, str]]:
+        if self.app.reveal_waits:
+            return [("Enter", "send it and see the winner"), ("Esc", "see the winner")]
+        if self.focused.value.lstrip().startswith("!"):
+            return [("", f"Enter restarts round {self.app.state.round_index} with this"), ("Esc", "back")]
+        return [("Enter", "applies it from the next round"), ("!", "in front restarts this one"), ("Esc", "back")]
+
+    def show_keys(self) -> None:
+        steering = isinstance(self.focused, WhisperBar) and self.focused.value.lstrip().startswith("!")
+        words = self.palette.damage_text if steering and not self.app.reveal_waits else self.palette.dim
+        self.query_one("#keys", KeyLine).show(self.keys(), hexes(self.palette.accent), hexes(words))
+
+    def _round_ahead(self) -> RoundKind | None:
+        """The next round of the recording, by the rules it was played under."""
+        state = self.app.state
+        kinds = [k for k in RoundKind if k is not RoundKind.CROSS_EXAM or MODE_RULES[state.recorded_mode].cross_exam]
+        after = kinds.index(state.round_kind) + 1 if state.round_kind in kinds else 0
+        return kinds[after] if after < len(kinds) else None
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action == "whisper":
@@ -206,11 +223,15 @@ class ArenaScreen(Animated):
     def on_descendant_blur(self) -> None:
         self.call_after_refresh(self.show_keys)
 
+    def on_input_changed(self) -> None:
+        self.show_keys()
+
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         order = WhisperBar.parse(event.value)
         event.input.value = ""
         if order:
-            self.run_worker(self._send(*order), exit_on_error=False)
+            self.app.run_worker(self._send(*order), exit_on_error=False)
+        self.app.release_reveal()
 
     async def _send(self, text: str, hard: bool) -> None:
         try:
@@ -243,15 +264,13 @@ class ArenaScreen(Animated):
         self.tick()
 
     def action_next_round(self) -> None:
-        kinds = [k for k in RoundKind if k is not RoundKind.CROSS_EXAM or MODE_RULES[self.app.session.mode].cross_exam]
-        kind = self.app.state.round_kind
-        after = kinds.index(kind) + 1 if kind in kinds else 0
-        if after < len(kinds):
-            self.app.replay.jump_to_round(kinds[after])
+        if ahead := self._round_ahead():
+            self.app.replay.jump_to_round(ahead)
 
 
 class PageScreen(ModeScreen):
     """A page of text to scroll through."""
+
 
     BINDINGS = [
         Binding("escape", "app.pop_screen", show=False),
@@ -259,14 +278,14 @@ class PageScreen(ModeScreen):
     ]
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="page"):
+        with VerticalScroll(classes="page", id="reading-room"):
             yield Static(id="words")
         yield KeyLine(id="keys")
 
     def on_mount(self) -> None:
         super().on_mount()
         self.query_one("#words", Static).update(self.words())
-        self.query_one(VerticalScroll).focus()
+        self.query_one("#reading-room").focus()
 
     def words(self) -> RenderableType:
         raise NotImplementedError
@@ -312,18 +331,31 @@ def _name(agent: str) -> str:
 
 
 class TranscriptScreen(PageScreen):
+    """What has been said, growing while it is open."""
+
     BINDINGS = [Binding("t", "app.pop_screen", show=False)]
 
     def words(self) -> RenderableType:
+        self._told = len(self.app.events)
         return transcript(self.app.events, self.palette)
 
     def on_mount(self) -> None:
         super().on_mount()
-        self.query_one(VerticalScroll).scroll_end(animate=False)
+        self.query_one("#reading-room").scroll_end(animate=False)
+        self.set_interval(1.0, self.tick)
+
+    def tick(self) -> None:
+        if len(self.app.events) == self._told:
+            return
+        room = self.query_one("#reading-room")
+        at_the_end = room.scroll_offset.y >= room.max_scroll_y - 1
+        self.query_one("#words", Static).update(self.words())
+        if at_the_end:  # somebody reading further up is left where they are
+            self.call_after_refresh(room.scroll_end, animate=False)
 
 
 class QuitScreen(ModalScreen):
-    BINDINGS = [Binding("q", "stop", show=False), Binding("escape,n", "app.pop_screen", show=False)]
+    BINDINGS = [Binding("q", "stop", show=False), Binding("escape,n", "stay", show=False)]
 
     def compose(self) -> ComposeResult:
         yield Static(id="quit")
@@ -344,6 +376,11 @@ class QuitScreen(ModalScreen):
     def tick(self) -> None:
         """A question does not move."""
 
-    async def action_stop(self) -> None:
-        self._say("Stopping", "Waiting for the three CLIs to end.", False)
-        self.run_worker(self.app.leave(), exit_on_error=False)
+    def action_stay(self) -> None:
+        if not self.app.stopping:
+            self.app.pop_screen()
+
+    def action_stop(self) -> None:
+        if not self.app.stopping:
+            self._say("Stopping", "Waiting for the three CLIs to end.", False)
+            self.app.run_worker(self.app.leave(), exit_on_error=False)

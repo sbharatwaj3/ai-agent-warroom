@@ -212,7 +212,7 @@ def draw_card(c: Canvas, seat, concept: Concept, v: View) -> None:
     now, s = v.now, v.s
     if concept.fallen(now):
         c.text(x + 2, y + 1, concept.slot, T.dim)
-        c.text(x + 4, y + 1, fit(concept.codename, w - 6), T.dim, attr=STRIKE)
+        c.text(x + 4, y + 1, fit(concept.called(v.now), w - 6), T.dim, attr=STRIKE)
         c.text(x + 4, y + 2, GAVE_UP, T.dim)
         for k, line in enumerate(wrap(concept.reason, w - 6, h - 4)):
             c.text(x + 4, y + 3 + k, line, faded(T.dim, T.bg, 0.25))
@@ -240,7 +240,7 @@ def draw_card(c: Canvas, seat, concept: Concept, v: View) -> None:
     end = right(c, x + w - 2, y + 1, score, legible(T.damage if level < 45 else ink, ground, 4.5), attr=BOLD)
     if fresh and not tall:
         end = right(c, end - 1, y + 1, f"−{hits[-1].before - hits[-1].after}", legible(T.damage, ground, 4.5), attr=BOLD)
-    c.text(x + 4, y + 1, fit(concept.codename, end - x - 5), ink, attr=BOLD | (STRIKE if dying else 0))
+    c.text(x + 4, y + 1, fit(concept.called(v.now), end - x - 5), ink, attr=BOLD | (STRIKE if dying else 0))
     rows = h - 5 if tall else h - 3
     draw_pitch(c, x + 4, y + 2, w - 6, rows, concept, v, T, legible(T.dim, ground, 3.1))
     if tall:

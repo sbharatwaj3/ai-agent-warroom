@@ -8,32 +8,26 @@ from rich.text import Text
 
 from crucible.contracts import AgentId, ArenaEvent
 
-from .state import clean
-from .theme import NAMES, STATE_WORDS, Theme
+from .state import Change, clean, tag_words
+from .theme import NAMES, Theme
 
 
 def sentence(e: ArenaEvent) -> str | None:
     """What happened, without who did it (the caller shows `e.agent`). None for events that say nothing new."""
     p, slot = e.payload, e.target_slot
     match e.event_type:
-        case "run_started":
-            return f"Run {p['run_id']} begins: {p['topic']}"
         case "round_started":
             return f"Round {p['index']}, {p['title']}" + (", restarted" if p["restart"] else "")
-        case "agent_state":
-            return e.summary or STATE_WORDS[e.visual_state]
-        case "web_search":
-            return f"{'searched' if p.get('kind') == 'search' else 'read'} {e.url_or_query}"
         case "pitch_submitted":
             return f"{slot} {p['codename']}: {p['one_liner']}"
         case "attack_beam":
-            tag = p["verdict_tag"].replace("_", " ").lower()
+            tag = tag_words(p["verdict_tag"])
             sources = " ".join(p["evidence_urls"])
             return f"on {slot}, {tag}, {p['severity'].lower()}: {p['killing_argument']} {sources}"
         case "concept_killed":
-            return f"{slot} {p['codename']} is out: {p['reason']}"
+            return f"{slot} {p['codename']}: its author gave it up. {p['reason']}"
         case "concept_mutated":
-            return f"{slot} {p['codename']} changed: {' '.join(p['mutation_log'])}"
+            return f"{slot} {p['codename']} was rebuilt: {' '.join(Change.parse(m).words for m in p['mutation_log'])}"
         case "tribunal_ruling":
             return f"on {slot}, {p['ruling'].lower()}: {p['reasoning']}"
         case "vote_cast":
@@ -52,19 +46,19 @@ def sentence(e: ArenaEvent) -> str | None:
 
 
 def transcript(events: list[ArenaEvent], theme: Theme) -> Table:
-    """The run as two columns, time and words; repeated status lines are dropped."""
-    out, last = Table.grid(padding=(0, 2)), {}
+    """What was said and decided, as two columns: time and words. Agents at work are the arena's to show."""
+    out = Table.grid(padding=(0, 2))
     out.add_column(width=5)
     out.add_column()
     dim, ink = Style(color=f"#{theme.dim:06x}"), Style(color=f"#{theme.text:06x}")
+    out.add_row("", Text("Transcript", ink + Style(bold=True)))
     for e in events:
         try:
             words = sentence(e)
         except (KeyError, TypeError, AttributeError):  # an event the arena could not read either
             continue
-        if not words or (e.event_type == "agent_state" and last.get(e.agent) == words):
+        if not words:
             continue
-        last[e.agent] = words
         head = e.event_type == "round_started"
         seconds = e.timestamp_ms // 1000
         line = Text()

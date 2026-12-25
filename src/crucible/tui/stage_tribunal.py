@@ -197,7 +197,7 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool, closing: b
     crowned = v.s.champion == concept.slot and v.s.crowned_by(now)
     dying = concept.dying(now)
     ink = GOLD if crowned else mix(T.text, T.damage_text, min(1, dying * 3))
-    plate = name_plate(concept.codename, w, 9 if roomy else 8)
+    plate = name_plate(concept.called(v.now), w, 9 if roomy else 8)
     depth = len(plate[2]) * (plate[0].rows + 1) * 2 if plate else 0
     if plate and dying < DROPPED:
         font, _, lines = plate
@@ -212,7 +212,7 @@ def _stand(c: Canvas, y: int, concept: Concept, v: View, roomy: bool, closing: b
             draw_banner(c, (c.w - banner_width(line, font)) // 2, y * 2 + top, line, shade, font)
         y += depth // 2
     else:
-        lines = wrap(concept.codename, w, 2)
+        lines = wrap(concept.called(v.now), w, 2)
         rows = max(depth // 2, len(lines) + 2)
         for k, line in enumerate(lines):
             centre(c, x, w, y + rows - 1 - len(lines) + k, line, ink, attr=BOLD | (STRIKE if dying else 0))
@@ -364,7 +364,7 @@ def _ballots(c: Canvas, x: int, y: int, w: int, v: View) -> None:
         if not concept.alive:
             continue
         won = v.s.champion == concept.slot and v.s.crowned_by(v.now)
-        c.text(x, row, fit(f"{concept.slot} {concept.codename}", w), GOLD if won else T.text, attr=BOLD if won else 0)
+        c.text(x, row, fit(f"{concept.slot} {concept.called(v.now)}", w), GOLD if won else T.text, attr=BOLD if won else 0)
         draw_places(c, x + 2, row + 1, concept.slot, v, T)
         row += 3
 
@@ -384,7 +384,7 @@ def _docket(c: Canvas, y: int, slot: str, v: View, roomy: bool) -> None:
         if here:
             for k in range(w):
                 c.text(x + k, y, "━", GOLD)
-        name = fit(f"{concept.slot} {concept.codename}", w - 2)
+        name = fit(f"{concept.slot} {concept.called(v.now)}", w - 2)
         color = T.text if here else faded(T.dim, T.bg, 0.25) if gone else T.dim
         centre(c, x, w, y + 1, name, color, attr=(BOLD if here else 0) | (STRIKE if gone else 0))
         if concept.slot == v.s.champion and v.s.crowned_by(v.now):

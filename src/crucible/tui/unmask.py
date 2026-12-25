@@ -93,25 +93,28 @@ def _left(c: Canvas, mode: ArenaMode) -> int | None:
 
 
 def _who(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, now: float, roomy: bool) -> None:
-    y, left = (13 if roomy else 8), _left(c, mode)
-    if mode is ArenaMode.STUDIO:
-        y = 9 if roomy else 5
-    plate = Plate.lay(story.name, c.w, y, 16 if roomy else 9, left, ((BIG, 2), (BIG, 1), (SMALL, 1)))
+    plate, y, row = _stand(c, mode, story, roomy)
+    left = _left(c, mode)
     if plate is None:
         for k, line in enumerate(wrap(story.name, c.w - 8, 2)):
             centre(c, 0, c.w, y + k, line, mix(t.line, t.accent, ease(age / 1.5)), attr=BOLD)
-        bottom = y + 2
     else:
         MAKE[mode](c, t, plate, age, now)
-        bottom = (plate.bottom + 1) // 2
-    row = min(bottom + (4 if roomy else 3), c.h - 8)
     seats = _seats(c, story, left, roomy)
-    if age > 0.8:
-        shown = ease((age - 0.8) / 0.6)
+    if age > 1.2:
+        shown = ease((age - 1.2) / 0.5)
         for agent, x in seats.items():
             _emblem(c, x, row, agent, t, mix(t.bg, _neutral(t), shown))
         x = left if left is not None else (c.w - 13) // 2
         c.text(x, row + 6, "Who wrote it?", mix(t.bg, t.text, shown), attr=BOLD)
+
+
+def _stand(c: Canvas, mode: ArenaMode, story: Story, roomy: bool) -> tuple[Plate | None, int, int]:
+    """(the name's plate, its first row, the row of the emblems)"""
+    y = (9 if roomy else 5) if mode is ArenaMode.STUDIO else (13 if roomy else 8)
+    plate = Plate.lay(story.name, c.w, y, 16 if roomy else 9, _left(c, mode), ((BIG, 2), (BIG, 1), (SMALL, 1)))
+    bottom = (plate.bottom + 1) // 2 if plate else y + 2
+    return plate, y, min(bottom + (4 if roomy else 3), c.h - 8)
 
 
 def _neutral(t: Theme) -> int:
@@ -164,7 +167,7 @@ def _pour(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
     for n, (text, x, y) in enumerate(plate.lines):
         height = plate.font.height * plate.scale
 
-        def shade(px: int, py: int, x: int = x, n: int = n) -> int:
+        def shade(px: int, py: int, x: int = x, n: int = n, height: int = height) -> int:
             letter = px // (6 * plate.scale) * 6 * plate.scale + 3 * plate.scale  # fills as one mould
             since = age - 0.5 - abs(x + letter - cx) / SPREAD - n * 0.45
             level = ease(since / 0.9)
@@ -205,8 +208,8 @@ def _light(c: Canvas, t: Theme, plate: Plate, age: float, now: float) -> None:
     """Colosseum: the lit bracket line climbs into the name and the letters switch on outwards."""
     cx, (a, b) = c.w // 2, plate.span
     rail, floor = plate.bottom + 3, c.h * 2
-    climbed = ease(age / 0.8)
-    for y in range(int(floor - (floor - rail) * climbed), floor):
+    head, tail = (floor - (floor - rail) * ease((age - lag) / 0.8) for lag in (0, 0.5))
+    for y in range(int(head), int(tail)):  # it runs up and is gone, like the attacks did
         for dx in (-1, 0):
             c.px(cx + dx, y, t.accent)
     reach = max(0.0, age - 0.8) * 60
@@ -254,7 +257,6 @@ MAKE = {
 def _author(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, roomy: bool) -> None:
     color, name = t.agents[story.author][0], NAMES[story.author].upper()
     if mode is ArenaMode.TRIBUNAL:
-        _small_name(c, t, story, roomy, None)
         draw_verdict(c, name, min(age, 3.0), ground=color, head=f"{story.name} was written by")
         return
     if mode is ArenaMode.STUDIO:
@@ -264,7 +266,7 @@ def _author(c: Canvas, mode: ArenaMode, t: Theme, story: Story, age: float, room
     out = ease(age / 0.6)  # two go dark while one lights up
     grow = ease((age - 0.5) / 0.6)
     seats = _seats(c, story, None, roomy)
-    y_from, y_to = (c.h - 9 if not roomy else 28), (7 if roomy else 5)
+    y_from, y_to = _stand(c, mode, story, roomy)[2], (7 if roomy else 5)
     for agent, x in seats.items():
         if agent is not story.author and out < 1:
             _emblem(c, x, y_from, agent, t, mix(_neutral(t), t.bg, out))
@@ -333,9 +335,9 @@ def _signed(c: Canvas, t: Theme, story: Story, age: float, roomy: bool) -> None:
 
 def _fix(c: Canvas, t: Theme, story: Story, age: float, roomy: bool, left: int | None) -> None:
     hit, change = story.fix
-    row = _small_name(c, t, story, roomy, left) + (3 if roomy else 1)
     w = min(84, c.w - 8 - (left or 0))
     x = left if left is not None else (c.w - w) // 2
+    row = _small_name(c, t, story, roomy, x) + (3 if roomy else 1)
     critic = NAMES[hit.agent] if hit.agent else "A rival"
     color = t.agents[hit.agent][0] if hit.agent else t.text
     if left is not None:

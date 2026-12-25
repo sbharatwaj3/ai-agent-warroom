@@ -19,6 +19,7 @@ from .theme import GLYPHS, NAMES, STATE_WORDS, Theme, View
 LIT = 5.0  # seconds a fired rule or a new directive takes to cool down
 PLACES = ("1st", "2nd", "3rd")
 GAVE_UP = "Its author gave it up"
+YOURS = (RuleCode.USER_DIRECTIVE, RuleCode.HARD_STEER)  # rules the viewer made, shown in their own words
 OWN_VOTES = "A vote for your own idea does not count"
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth")
 
@@ -77,13 +78,15 @@ def doing(agent: Agent, v: View) -> tuple[str, str, bool]:
     acting = v.s.acting(v.now)
     if acting and acting[0] is agent.id:
         _, verb, slot = acting
-        name = f" {slot} {v.s.concepts[slot].codename}" if verb != "voting" else ""
+        name = f" {slot} {v.s.concepts[slot].called(v.now)}" if verb != "voting" else ""
         return verb + name, "", True
     word = STATE_WORDS[agent.state]
+    if agent.state is AgentVisualState.ERROR:
+        return word, agent.line, False
     if v.s.writing:  # one of them is, and saying which would unmask the champion
         return "", "", False
     if not agent.working:
-        return word, agent.line if agent.state is AgentVisualState.ERROR else "", False
+        return word, "", False
     if agent.kind == "status" and agent.line.lower().startswith(word):
         return word, "", not acting
     return word, agent.line, not acting
@@ -101,7 +104,7 @@ def draw_chips(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme) -> None
     """Rules that fired, newest first. A fresh one is lit and cools down to plain dim words."""
     end = x + w
     for code, rule in reversed(v.s.rules.items()):
-        if code in (RuleCode.USER_DIRECTIVE, RuleCode.HARD_STEER):
+        if code in YOURS:
             continue  # the words themselves are on show as "You asked"
         heat = max(0.0, 1 - (v.now - rule.at) / LIT)
         label = f" {fit(rule.label, 28)} "
@@ -169,7 +172,7 @@ def draw_moment(c: Canvas, x: int, y: int, w: int, h: int, v: View, theme: Theme
         end = agent_name(c, x, y, thing.agent, theme)
         end = c.text(end, y, " on ", theme.dim)
         concept = v.s.concepts[thing.slot]
-        end = c.text(end, y, f"{thing.slot} {concept.codename}", theme.text, attr=BOLD) + 2
+        end = c.text(end, y, f"{thing.slot} {concept.called(v.now)}", theme.text, attr=BOLD) + 2
         end = c.text(end, y, f" {thing.tag.upper()} ", 0xFFFFFF, theme.stamp, BOLD) + 1
         end = c.text(end, y, thing.severity.lower(), theme.damage) + 3
         if thing.urls and c.w - end - x > 20:
@@ -254,7 +257,7 @@ def draw_draft(c: Canvas, x: int, y: int, w: int, h: int, v: View, theme: Theme,
     for k in range(len(rows) - 1, -1, -1):
         row, heading = rows[k]
         px = c.text(x, y + 2 + k, row, theme.text, attr=BOLD if heading else 0)
-        for char in reversed(row) if behind < 90 else ():
+        for char in reversed(row) if behind < 90 and row.isascii() else ():
             px -= cells(char)
             c.text(px, y + 2 + k, char, mix(hot, theme.text, behind / 90), attr=BOLD if heading else 0)
             behind += 1
@@ -278,6 +281,7 @@ class WhisperBar(Input):
 
     def action_leave(self) -> None:
         self.screen.set_focus(None)
+        self.app.release_reveal()
 
     @staticmethod
     def parse(value: str) -> tuple[str, bool] | None:
@@ -291,10 +295,15 @@ class WhisperBar(Input):
 class KeyLine(Static):
     """The keys that work right now, and nothing else."""
 
+    shown = None
+
     def show(self, keys: Sequence[tuple[str, str]], key: str, words: str) -> None:
+        if (keys, key, words) == self.shown:
+            return
+        self.shown = (keys, key, words)
         line = Text(no_wrap=True, overflow="ellipsis")
         for i, (name, what) in enumerate(keys):
             line.append("   " if i else "")
             line.append(name, Style(color=key, bold=True))
-            line.append(f" {what}", Style(color=words))
+            line.append(f" {what}" if name else what, Style(color=words))
         self.update(line)

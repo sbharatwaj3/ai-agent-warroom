@@ -20,6 +20,7 @@ from crucible.contracts import (
     AgentId,
     AgentVisualState,
     ArenaEvent,
+    ArenaMode,
     RoundKind,
     RuleCode,
 )
@@ -165,9 +166,14 @@ class Concept:
     reason: str = ""
     killed: Cue | None = None
     mutated: Cue | None = None
+    old_name: str = ""
     before: str = ""  # the pitch it had before it was rebuilt
     gained: int = 0
     changes: list[Change] = field(default_factory=list)
+
+    def called(self, now: float) -> str:
+        """Its name as shown at `now`: a new one arrives with the scene that explains it."""
+        return self.old_name if self.mutated and now < self.mutated.at else self.codename
 
     @property
     def amendment(self) -> str:
@@ -244,6 +250,7 @@ class ArenaState:
     def __init__(self) -> None:
         self.topic = ""
         self.mock = False
+        self.recorded_mode = ArenaMode.WARROOM  # whose rules the run was played by, whatever it is staged as
         self.agents = {a: Agent(a) for a in AgentId}
         self.round_kind: RoundKind | None = None
         self.round_index = 0
@@ -373,7 +380,10 @@ class ArenaState:
         return cue
 
     def _on_run_started(self, e: ArenaEvent, p: dict, now: float) -> None:
-        self.topic, self.mock = clean(p["topic"]), p["mock"]
+        ms = self.last_ms
+        self.__init__()  # a replay that jumps back starts here: nothing of the old run may survive
+        self.last_ms, self.last_at = ms, now
+        self.topic, self.mock, self.recorded_mode = clean(p["topic"]), p["mock"], ArenaMode(p["mode"])
         self.agents = {AgentId(a): Agent(AgentId(a), since=now) for a in p["agents"]}
 
     def _on_round_started(self, e: ArenaEvent, p: dict, now: float) -> None:
@@ -459,6 +469,7 @@ class ArenaState:
     def _on_concept_mutated(self, e: ArenaEvent, p: dict, now: float) -> None:
         if concept := self.concepts.get(e.target_slot):
             concept.mutated = self._cue("mutate", now)
+            concept.old_name = concept.codename
             concept.before, concept.gained = concept.one_liner, p["integrity"] - concept.integrity
             concept.codename, concept.one_liner = clean(p["codename"]), clean(p["one_liner"])
             concept.changes = [Change.parse(line) for line in p["mutation_log"]]

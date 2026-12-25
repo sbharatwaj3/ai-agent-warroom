@@ -90,7 +90,7 @@ def draw(c: Canvas, v: View) -> None:
         for hit in v.s.flying(v.now, 1.4):
             _strike(c, p, hit, v)
         for concept in v.s.graveyard():
-            _shatter(c, p, concept, v.now)
+            _shatter(c, p, concept, v)
         draw_moment(c, p.m, p.moment, c.w - 2 * p.m, 4 if p.roomy else 3, v, T)
         draw_pit(c, p.pit, 4 if p.roomy else 3, p.left, p.lane, v)
         _knockout(c, p, v)
@@ -272,7 +272,7 @@ def _fighter(c: Canvas, p: Plan, concept: Concept, v: View) -> None:
         right(c, x + w - 1, p.cards, score, ink, attr=BOLD)
     y = p.cards + (2 if p.roomy else 1)
     c.text(x + 1, y, concept.slot, SUN, attr=BOLD)
-    lines = wrap(concept.codename, w - 4, 2)
+    lines = wrap(concept.called(v.now), w - 4, 2)
     for k, line in enumerate(lines):
         c.text(x + 3, y + k, line, BONE, attr=BOLD | (STRIKE if dying else 0))
     y += len(lines)
@@ -292,7 +292,7 @@ def _semis(c: Canvas, p: Plan, v: View) -> None:
         _health(c, x + 1, p.semis * 2 + (1 if p.roomy else 0), w - 2, 2 if p.roomy else 1, concept, v)
         y = p.semis + (2 if p.roomy else 1)
         c.text(x + 1, y, concept.slot, SUN, attr=BOLD)
-        c.text(x + 3, y, fit(concept.codename, w - 8), BONE, attr=BOLD)
+        c.text(x + 3, y, fit(concept.called(v.now), w - 8), BONE, attr=BOLD)
         right(c, x + w - 1, y, str(round(concept.level(v.now))), BONE, attr=BOLD)
         if v.s.votes:
             draw_places(c, x + 3, y + 1, concept.slot, v, T)
@@ -371,14 +371,14 @@ def _knockout(c: Canvas, p: Plan, v: View) -> None:
         draw_banner(c, x, y, "K.O.", 0xFFFFFF if age < 0.1 else SUN, BIG, scale)
 
 
-def _shatter(c: Canvas, p: Plan, concept: Concept, now: float) -> None:
+def _shatter(c: Canvas, p: Plan, concept: Concept, v: View) -> None:
     """The card's own letters come loose and fall into the pit."""
-    age = now - concept.killed_at - 0.42
+    age = v.now - concept.killed_at - 0.42
     if not 0 <= age < 1.3:
         return
     x = p.fighter(concept.slot) - p.lane // 2 + 3
     w = p.lane - 5
-    rows = (*wrap(concept.codename, w, 2), *wrap(concept.one_liner, w, 4))
+    rows = (*wrap(concept.called(v.now), w, 2), *wrap(concept.one_liner, w, 4))
     for r, line in enumerate(rows):
         for i, char in enumerate(line):
             if char == " ":

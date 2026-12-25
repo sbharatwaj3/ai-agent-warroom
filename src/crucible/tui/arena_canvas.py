@@ -16,6 +16,8 @@ from textual.geometry import Region
 from textual.strip import Strip
 from textual.widget import Widget
 
+from .theme import THEMES, Theme
+
 BOLD, ITALIC, UNDER, STRIKE = 1, 2, 4, 8
 
 
@@ -113,6 +115,9 @@ class Canvas:
         for char in s:
             size = get_character_cell_size(char)
             self._wide |= size == 2
+            if not size and 0 < x <= self.w and self.ch[y * self.w + x - 1] != " ":  # a mark sits on its letter
+                i = y * self.w + x - 1
+                self.ch[i if self.ch[i] else i - 1] += char
             if size and x >= 0 and x + size <= self.w:
                 i = y * self.w + x
                 for j, part in enumerate((char, "")[:size]):  # "" marks the right half of a wide character
@@ -186,9 +191,9 @@ class Canvas:
         ch = list(ch)
         for x, char in enumerate(ch):
             right = ch[x + 1] if x + 1 < len(ch) else " "
-            if char == "" and (x == 0 or get_character_cell_size(ch[x - 1] or " ") != 2):
+            if char == "" and (x == 0 or get_character_cell_size((ch[x - 1] or " ")[0]) != 2):
                 ch[x] = " "
-            elif char and not char.isascii() and right != "" and get_character_cell_size(char) == 2:
+            elif char and not char.isascii() and right != "" and get_character_cell_size(char[0]) == 2:
                 ch[x] = " "
         return ch
 
@@ -197,6 +202,7 @@ class CanvasView(Widget):
     """Shows a canvas. Subclasses implement `paint`; `redraw` repaints and refreshes what changed."""
 
     ALLOW_SELECT = False
+    SMALLEST = (1, 1)  # below this there is no drawing it, only saying so
     DEFAULT_CSS = "CanvasView { width: 1fr; height: 1fr; }"
 
     def __init__(self, **kw):
@@ -213,11 +219,23 @@ class CanvasView(Widget):
             return
         if (width, height) != (self.canvas.w, self.canvas.h):
             self.canvas = Canvas(width, height)
-        self.paint(self.canvas)
+        theme = THEMES[self.app.mode]
+        try:
+            if width < self.SMALLEST[0] or height < self.SMALLEST[1]:
+                self._say(theme, "This needs a window of 100 by 30")
+            else:
+                self.paint(self.canvas)
+        except Exception as error:  # a drawing bug must not end a ten-minute run
+            self.log.error(f"cannot draw {self!r}: {error!r}")
+            self._say(theme, "This moment could not be drawn. The run goes on; m shows it another way.")
         dirty = self.canvas.flush()
         self.repainted = len(dirty)
         if dirty:
             self.refresh(*(Region(x0, y, x1 - x0, 1) for y, x0, x1 in dirty))
+
+    def _say(self, theme: Theme, words: str) -> None:
+        self.canvas.clear(theme.bg)
+        self.canvas.text(max(0, (self.canvas.w - len(words)) // 2), self.canvas.h // 2, words, theme.text)
 
     def on_resize(self) -> None:
         self.redraw()

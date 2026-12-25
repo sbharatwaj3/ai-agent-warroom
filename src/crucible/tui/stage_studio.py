@@ -10,7 +10,7 @@ from .state import Concept
 from .studio_end import draw_page
 from .text import cells, fit, short_url, tail, wrap
 from .theme import NAMES, THEMES, View
-from .widgets import GAVE_UP, LIT, ORDINALS, PLACES, doing, draw_pitch, flags, quote, rebuilt, right
+from .widgets import GAVE_UP, LIT, ORDINALS, PLACES, YOURS, doing, draw_pitch, flags, quote, rebuilt, right
 
 T = THEMES[ArenaMode.STUDIO]
 INK, GRAPHITE, RED = T.text, T.dim, T.damage
@@ -68,7 +68,7 @@ def _title(c: Canvas, g: Grid, v: View) -> int:
     right(c, g.x - 3, g.top, f"{minutes} min" if minutes else "", GRAPHITE)
     if words := flags(v):
         right(c, g.x - 3, g.top + 1, words, RED)
-    rules = [r for r in s.rules.values() if r.round_kind is s.round_kind]
+    rules = [r for k, r in s.rules.items() if r.round_kind is s.round_kind and k not in YOURS]
     row, x = g.top, g.notes
     for rule in reversed(rules):
         label = fit(rule.label, g.notes_w)
@@ -113,7 +113,7 @@ class Setting:
         self.body, self.note, self.gap = body, note, gap
 
 
-SETTINGS = [Setting(3, 4, 2), Setting(3, 4, 1), Setting(2, 3, 1), Setting(2, 2, 1), Setting(1, 2, 1), Setting(1, 1, 0)]
+SETTINGS = [Setting(3, 4, 2), Setting(3, 4, 1), Setting(2, 3, 1), Setting(2, 2, 1), Setting(1, 2, 1), Setting(1, 1, 1), Setting(1, 1, 0)]
 
 
 def _manuscript(c: Canvas, g: Grid, y: int, foot: int, v: View) -> None:
@@ -150,16 +150,16 @@ def _entry(c: Canvas, g: Grid, y: int, concept: Concept, setting: Setting, v: Vi
     edge = g.x - 3
     c.text(g.x - 2, y, concept.slot, GRAPHITE)
     if _struck(concept, v):
-        c.text(g.x, y, fit(concept.codename, g.w), RED, attr=STRIKE)
+        c.text(g.x, y, fit(concept.called(v.now), g.w), RED, attr=STRIKE)
         c.text(g.x, y + 1, fit(concept.one_liner, g.w), GRAPHITE, attr=STRIKE)
         right(c, edge, y, "given up", RED, attr=BOLD)
         left = _typed(v, concept.killed.at)
-        for k, line in enumerate(wrap(concept.reason, g.margin - 3, setting.note)):
+        for k, line in enumerate(wrap(concept.reason, g.margin - 3, setting.note) if setting.note > 1 else ()):
             c.text(edge - cells(line), y + 1 + k, line[: max(0, left)], RED)
             left -= len(line)
         return
     level = round(concept.level(v.now))
-    c.text(g.x, y, fit(concept.codename, g.w - 5), INK, attr=BOLD)
+    c.text(g.x, y, fit(concept.called(v.now), g.w - 5), INK, attr=BOLD)
     right(c, g.x + g.w, y, str(level), RED if level < 45 else GRAPHITE)
     row = y + 1 + draw_pitch(c, g.x, y + 1, g.w, setting.body, concept, v, T, INK)
     if _rebuilt(concept, v) and v.now - concept.mutated.at > 2:

@@ -33,6 +33,8 @@ def draw_ingot(c: Canvas, pool: tuple[int, int, int, int], name: str) -> None:
     plate = name_plate(name, room - 4, max(3, h // 2), ((BIG, 1), (SMALL, 1)))
     if not plate:
         lines = wrap(name, room - 4, 2)
+        if not lines:
+            return
         width, left = max(map(cells, lines)) + 4, 0
         left, top = x + (w - width) // 2, y + (h - len(lines)) // 2
         _bar(c, left, top * 2 - 2, width, len(lines) * 2 + 4)

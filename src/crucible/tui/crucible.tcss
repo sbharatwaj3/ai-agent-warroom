@@ -81,7 +81,6 @@ QuitScreen { align: center middle; background: $background 70%; }
 
 #unveil { height: 1fr; }
 #reading { display: none; height: 1fr; }
-RevealScreen.settled #unveil { height: 8; }
 RevealScreen.settled #reading { display: block; }
 
 /* Brief builder */
@@ -95,6 +94,7 @@ BriefScreen.-wide #keys { padding: 0 20 !important; }
 .-wide #form { padding: 0 20; }
 
 .field { height: auto; margin-bottom: 1; }
+.-narrow .first { margin-bottom: 0; }
 .field > Label { width: 18; color: $dim; }
 .field > Input, .field > TextArea {
     width: 1fr;
@@ -113,12 +113,12 @@ BriefScreen.-wide #keys { padding: 0 20 !important; }
 .field.here > Label { color: $primary; text-style: bold; }
 
 #mode { height: 9; margin-bottom: 1; }
-.-wide #mode { height: 14; margin-bottom: 2; }
-.-narrow .choices { margin-bottom: 0; }
+.-wide #mode { height: 15; margin-bottom: 1; }
 
 Choice { width: 1fr; height: 1; }
 
 #go { height: auto; }
-#trouble { color: $error; width: 1fr; height: auto; padding-left: 2; }
-#start { width: auto; margin-left: 18; padding: 0 3; height: 1; background: $raised; color: $foreground; }
-#start:focus { background: $primary; color: $background; text-style: bold; }
+#trouble { color: $dim; width: 1fr; height: auto; padding-left: 2; }
+#trouble.wrong { color: $error; text-style: bold; }
+#start { width: auto; margin-left: 18; padding: 0 4; height: 1; background: $primary 75%; color: $background; text-style: bold; }
+#start:focus { background: $primary; text-style: bold underline; }
