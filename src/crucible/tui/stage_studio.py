@@ -64,7 +64,7 @@ def draw(c: Canvas, v: View) -> None:
         _reading(c, g, y, v)
     if v.s.directives:
         newest = list(v.s.directives.values())[-1]
-        right(c, g.x - 3, c.h - 1, "you asked", GRAPHITE)
+        right(c, g.x - 3, c.h - 1, "your rule", GRAPHITE)
         fresh = v.now - newest.at < LIT
         c.text(g.x, c.h - 1, fit(newest.text, c.w - g.x - 2), INK, attr=BOLD if fresh else 0)
 

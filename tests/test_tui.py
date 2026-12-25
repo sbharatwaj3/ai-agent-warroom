@@ -83,7 +83,7 @@ def test_a_burst_of_attacks_is_staged_one_after_another():
     s = play(events, now=10.0)
     starts = [h.at for h in s.hits]
     assert starts == sorted(starts) and len(set(starts)) == len(starts)
-    assert starts[-1] < 10 + 16  # a long queue plays faster instead of lagging without end
+    assert starts[-1] < 10 + 20  # a long queue plays faster instead of lagging without end
     assert s.busy_until > starts[-1]
 
 
@@ -547,10 +547,12 @@ def until(events, name, nth=1):
     return events[: next(i for i, e in enumerate(events) if check(e)) + 1]
 
 
-def arena(events=None, mode=ArenaMode.WARROOM, hold=True, **kw):
+def arena(events=None, mode=ArenaMode.WARROOM, hold=True, explain=False, **kw):
     """An app over a scripted live session that stays open after its last event."""
     session = ScriptedSession(script(mode) if events is None else events, mode, hold=hold)
-    return WarRoomApp(session, **kw), session
+    app = WarRoomApp(session, **kw)
+    app.explain = explain
+    return app, session
 
 
 async def settle(pilot, condition, tries=200):
@@ -866,57 +868,6 @@ async def test_animations_off_gives_a_still_and_complete_picture():
         assert app.screen.stage.repainted == 0
 
 
-# --- the brief builder ---------------------------------------------------------------------------
-
-
-async def test_the_builder_makes_a_brief_with_the_keyboard_alone():
-    briefs = []
-
-    def launch(brief):
-        briefs.append(brief)
-        return ScriptedSession(until(script(brief.mode), "round_started"), brief.mode, hold=True)
-
-    app = WarRoomApp(launch=launch)
-    async with app.run_test(size=(100, 30)) as pilot:
-        assert app.focused.id == "topic"
-        await pilot.press(*"offline maps")
-        await pilot.press("tab", *"hiking", "tab", *"no server", "tab", "tab")
-        assert app.focused.id == "mode"
-        await pilot.press("right")
-        assert app.mode is ArenaMode.TRIBUNAL
-        await pilot.press("tab", "space", "tab", "right", "tab", "enter")
-        await settle(pilot, lambda: briefs and app.screen.query("#whisper"))
-        brief = briefs[0]
-        assert (brief.topic, brief.domain, brief.constraints) == ("offline maps", "hiking", ["no server"])
-        assert brief.mode is ArenaMode.TRIBUNAL and brief.web_research is False and brief.effort == "max"
-        assert len(brief.kill_list) == 3
-        assert app.mode is ArenaMode.TRIBUNAL
-
-
-async def test_the_builder_wants_a_topic_and_survives_a_failed_launch():
-    def launch(brief):
-        raise RuntimeError("no agents [found]")
-
-    app = WarRoomApp(launch=launch, mode=ArenaMode.STUDIO)
-    async with app.run_test(size=(100, 30)) as pilot:
-        assert app.mode is ArenaMode.STUDIO
-        await pilot.press("ctrl+s")
-        await settle(pilot, lambda: "Say what they should fight about" in seen(app))
-        assert app.focused.id == "topic"
-        await pilot.press(*"x", "ctrl+s")
-        await settle(pilot, lambda: "no agents [found]" in seen(app))
-
-
-@pytest.mark.parametrize("size", [(100, 30), (160, 44)])
-async def test_the_builder_shows_every_choice(size):
-    app = WarRoomApp(launch=lambda brief: None)
-    async with app.run_test(size=size) as pilot:
-        await pilot.pause()
-        text = seen(app)
-        for label in ("War room", "Tribunal", "Colosseum", "Studio", "Web research", "Effort", "Start"):
-            assert label in text, label
-
-
 # --- found in review -----------------------------------------------------------------------------
 
 
@@ -1127,12 +1078,7 @@ async def test_the_key_line_is_left_alone_while_the_keys_stay_the_same():
 
 
 @pytest.mark.parametrize("size", [(8, 4), (60, 15), (200, 55)])
-async def test_builder_and_reveal_survive_any_window(size):
-    app = WarRoomApp(launch=lambda brief: None)
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.resize_terminal(*size)
-        await pilot.pause()
-        assert app.is_running
+async def test_the_reveal_survives_any_window(size):
     app, _ = arena()
     async with app.run_test(size=(100, 30)) as pilot:
         await settle(pilot, lambda: app.screen.query("#unveil"))
@@ -1185,14 +1131,6 @@ def test_a_save_path_is_cut_from_the_left():
     assert saved_in(path, 90) == f"Saved in {path}"
     assert saved_in(path, 40) == "Saved in …\\20261224-1801_slug"
     assert saved_in("a/b/" + "x" * 80, 30).startswith("Saved in …x") and cells(saved_in("a/" + "x" * 80, 30)) == 30
-
-
-async def test_the_builder_says_what_each_mode_changes_and_how_long_a_run_takes():
-    app = WarRoomApp(launch=lambda brief: None)
-    async with app.run_test(size=(160, 44)) as pilot:
-        await settle(pilot, lambda: "15 to 20 minutes" in seen(app))
-        text = " ".join(seen(app).split())
-        assert "Cross-exam" in text and "40%" in text and "general (default)" in text
 
 
 async def test_a_second_rule_can_be_added_the_same_way_as_the_first():

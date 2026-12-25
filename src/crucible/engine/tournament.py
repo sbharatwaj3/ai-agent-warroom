@@ -130,7 +130,7 @@ class CrucibleEngine(LiveSession):
             reasons = " ".join(f"{AGENT_NAMES[agent]}: {why}." for agent, why in self._failures.items())
             raise Unplayable(
                 f"A debate needs at least two models with ideas, and {who} answered round 1. {reasons} "
-                "Run `crucible doctor` to find the fix, then try again."
+                "Run `warroom doctor` to find the fix, then try again."
             )
         drafts = [(agent, draft) for agent, answer in pitched.items() for draft in answer.concepts]
         self._rng.shuffle(drafts)
@@ -440,7 +440,7 @@ class CrucibleEngine(LiveSession):
             except OSError as error:
                 problem = error
         if problem:
-            self._warn(f"Could not write the files ({problem}). Try: crucible export {self._run_id} --out <folder>")
+            self._warn(f"Could not write the files ({problem}). Try: warroom export {self._run_id} --out <folder>")
         if unsaved:
             self._warn(f"This run could not be saved to the history ({unsaved}), so it cannot be replayed.")
         done = {"export_dir": folder, "duration_ms": self.result.duration_ms}

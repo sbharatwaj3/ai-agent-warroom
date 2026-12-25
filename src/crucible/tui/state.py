@@ -29,12 +29,12 @@ from crucible.contracts import (
 TRAVEL = 0.55  # seconds a beam needs to reach its card
 DRAIN = 0.8  # seconds an integrity bar takes to settle
 KILL_TIME = 1.9  # seconds from the strike to the grave
-LONGEST_LAG = 9.0  # the further staging falls behind, the faster it plays
+LONGEST_LAG = 24.0  # the further staging falls behind, the faster it plays
 SLOTS = "".join(GREEK_SLOTS)
-SCENE = {"pitch": 0.35, "attack": 1.5, "kill": 2.2, "mutate": 2.8, "ruling": 2.8, "vote": 1.2, "crown": 4.0}
+SCENE = {"pitch": 0.6, "attack": 2.6, "kill": 3.0, "mutate": 3.4, "ruling": 3.4, "vote": 2.6, "crown": 4.0}
 STRUCK = 1.3  # seconds an old pitch stays, crossed out, before its successor is typed
 TYPING = 110  # characters per second
-ON_STAGE = 3.0  # how long a scene keeps its actor in the light when nothing follows
+ON_STAGE = 4.0  # how long a scene keeps its actor in the light when nothing follows
 
 
 @lru_cache(maxsize=4096)
@@ -256,6 +256,8 @@ class ArenaState:
         self.reading: dict | None = None  # how one model read it
         self.reader: AgentId | None = None
         self.read_at = 0.0
+        self.began = 0.0
+        self.restarted = False  # this round was started over by the viewer
         self.recorded_mode = ArenaMode.WARROOM  # whose rules the run was played by, whatever it is staged as
         self.agents = {a: Agent(a) for a in FAMILIES}
         self.round_kind: RoundKind | None = None
@@ -392,7 +394,7 @@ class ArenaState:
         self.topic, self.mock, self.recorded_mode = clean(p["topic"]), p["mock"], ArenaMode(p["mode"])
         versions = p.get("models", {})
         self.agents = {AgentId(a): Agent(AgentId(a), since=now, model=versions.get(a, "")) for a in p["agents"]}
-        self.brief = p["brief"]
+        self.brief, self.began = p["brief"], now
 
     def _on_model_reported(self, e: ArenaEvent, p: dict, now: float) -> None:
         if agent := self._agent(e):
@@ -409,7 +411,7 @@ class ArenaState:
         if self._cues_before_round:
             self._free_at = max([now, *(c.at + 1 for c in self._cues[self._cues_before_round :])])
         self._cues_before_round = len(self._cues)
-        self.round_kind, self.round_index = e.round_kind, p["index"]
+        self.round_kind, self.round_index, self.restarted = e.round_kind, p["index"], p["restart"]
         self.round_title, self.round_at = clean(p["title"]) + (", restarted" if p["restart"] else ""), now
         self.round_ms = e.timestamp_ms
         self.draft, self.draft_searches, self._draft_hidden = "", [], 0

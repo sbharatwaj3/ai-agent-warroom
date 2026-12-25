@@ -77,26 +77,26 @@ def test_headless_stdout_is_pure_markdown():
 def test_history_export_and_replay_commands(tmp_path):
     assert runner.invoke(cli.app, ["run", "a topic", "--mock", "--headless", "--speed", "0"]).exit_code == 0
     history = runner.invoke(cli.app, ["history"])
-    assert history.exit_code == 0 and "a topic" in history.output and "mock" in history.output
+    assert history.exit_code == 0 and "losing touch" in history.output and "mock" in history.output
     shown_id = re.search(r"\d{8}-\d{6}", history.output).group()  # what a person can copy from the table
     assert Store().resolve_run_id(shown_id)
     out = tmp_path / "exported"
     exported = runner.invoke(cli.app, ["export", "latest", "--out", str(out)])
     assert exported.exit_code == 0, exported.output
     transcript = next(out.rglob("TRANSCRIPT.json"))
-    assert json.loads(transcript.read_text(encoding="utf-8"))["brief"]["topic"] == "a topic"
+    assert json.loads(transcript.read_text(encoding="utf-8"))["brief"]["topic"] .startswith("I keep losing touch")
 
 
 @pytest.mark.parametrize("command", [["replay", "latest"], ["export", "nope"]])
 def test_missing_runs_explain_themselves(command):
     result = runner.invoke(cli.app, command)
     assert result.exit_code == 1
-    assert "crucible run" in result.output and "Traceback" not in result.output
+    assert "warroom run" in result.output and "Traceback" not in result.output
 
 
 def test_empty_history_invites_a_first_run():
     result = runner.invoke(cli.app, ["history"])
-    assert result.exit_code == 0 and "crucible run" in result.output
+    assert result.exit_code == 0 and "warroom run" in result.output
 
 
 def test_blank_topic_is_a_usage_error():

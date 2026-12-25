@@ -84,9 +84,10 @@ class Unveil(CanvasView):
         for agent, did in ((b.origin_agent, "wrote it"), (fix[0].agent if fix else None, "forced the fix")):
             if agent:
                 end = c.text(end, y, f"{GLYPHS[agent]} {NAMES[agent]}", t.agents[agent][0], attr=BOLD)
-                end = c.text(end, y, f" {did}   ", t.dim)
+                version = screen.state.agents[agent].model if agent in screen.state.agents else ""
+                end = c.text(end, y, f" {version} {did}   ".replace("  ", " ", 1), t.dim)
         if screen.state.mock:
-            c.text(end, y, "mock run", t.accent)
+            c.text(end, y, "demo", t.accent)
         if screen.state.export_dir:
             c.text(x, y + 1, saved_in(clean(screen.state.export_dir), w), t.dim)
 
@@ -97,6 +98,7 @@ class RevealScreen(Animated):
         Binding("c", "copy", show=False),
         Binding("g", "graveyard", show=False),
         Binding("r", "reel", show=False),
+        Binding("h", "home", show=False),
         Binding("escape", "app.back_to_arena", show=False),
         Binding("q", "app.quit", show=False),
     ]
@@ -138,7 +140,8 @@ class RevealScreen(Animated):
     def _authors(self) -> str:
         rows = ["| Idea | Written by | In the end |", "| --- | --- | --- |"]
         for concept in sorted(self.state.concepts.values(), key=lambda k: k.slot):
-            author = NAMES.get(AgentId(self.state.unmasked["authors"][concept.slot]), "")
+            agent = AgentId(self.state.unmasked["authors"][concept.slot])
+            author = f"{NAMES[agent]} {self.state.agents[agent].model}".strip() if agent in self.state.agents else NAMES[agent]
             end = "won" if concept.slot == self.state.champion else "lost the vote" if concept.alive else "given up"
             name = concept.codename.replace("|", "\\|")
             rows.append(f"| {name} | {author} | {end} |")
@@ -196,11 +199,13 @@ class RevealScreen(Animated):
         out = [("b", what), ("c", "copy this page"), ("r", "replay the debate")]
         if self.state.graveyard():
             out.append(("g", "graveyard"))
-        return [*out, ("Esc", "arena"), ("q", "quit")]
+        return [*out, ("Esc", "arena"), *([("h", "home")] if self.app.can_go_home else []), ("q", "quit")]
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action in ("build", "copy", "graveyard", "reel"):
             return self.settled
+        if action == "home":
+            return self.settled and self.app.can_go_home
         return True
 
     # --- keys -------------------------------------------------------------------------------------
@@ -217,6 +222,9 @@ class RevealScreen(Animated):
 
     def action_graveyard(self) -> None:
         self.app.push_screen(GraveyardScreen(self.state))
+
+    async def action_home(self) -> None:
+        self.app.run_worker(self.app.go_home(), exit_on_error=False)
 
     def action_reel(self) -> None:
         self.app.play_reel()

@@ -83,42 +83,43 @@ QuitScreen { align: center middle; background: $background 70%; }
 #reading { display: none; height: 1fr; }
 RevealScreen.settled #reading { display: block; }
 
-/* Brief builder */
+/* The explaining rows */
+#strip { dock: top; height: 2; }
 
-BriefScreen #keys { padding: 0 4; text-align: left; }
-BriefScreen.-wide #keys { padding: 0 20 !important; }
-
-#front { height: 6; }
-
-#form { padding: 0 4; height: 1fr; scrollbar-size-vertical: 1; }
-.-wide #form { padding: 0 20; }
-
+/* Asking */
+AskScreen #keys, HomeScreen #keys, GuideScreen #keys, PastScreen #keys, ModelsScreen #keys, HelpScreen #keys { padding: 0 4 !important; text-align: left; }
+AskScreen.-wide #keys, AskScreen.-wide #go { padding: 0 20 !important; }
+#trail { height: 3; }
+#steps { height: 1fr; }
+.step { padding: 0 4; height: 1fr; scrollbar-size-vertical: 1; }
+.-wide .step { padding: 0 20; }
+.head { color: $foreground; text-style: bold; margin: 0 0 1 0; }
+.-wide .head { margin: 1 0 1 0; }
+.hint { color: $dim; margin-bottom: 0; }
+.-wide .hint { margin-bottom: 1; }
+.step TextArea { border: none; padding: 0 1; background: $raised; color: $foreground; }
+.step TextArea .text-area--placeholder { color: $dim; }
+.step TextArea .text-area--cursor-line { background: transparent; }
+.step TextArea:focus, .field > Choice:focus { background-tint: $primary 14%; }
+#topic { height: 5; margin-bottom: 1; padding: 1 2; }
+.-wide #topic { height: 8; }
+#examples { height: 4; margin-bottom: 1; }
 .field { height: auto; margin-bottom: 1; }
-.-narrow .first { margin-bottom: 0; }
 .field > Label { width: 18; color: $dim; }
-.field > Input, .field > TextArea {
-    width: 1fr;
-    border: none;
-    padding: 0 1;
-    background: $raised;
-    color: $foreground;
-}
-.field > Input > .input--placeholder { color: $dim; }
+.field > TextArea { width: 1fr; }
+.field.here > Label { color: $primary; text-style: bold; }
 #constraints { height: 2; }
 #kill { height: 3; }
 .-wide #constraints, .-wide #kill { height: 4; }
-.field > TextArea .text-area--placeholder { color: $dim; }
-.field > TextArea .text-area--cursor-line { background: transparent; }
-.field > *:focus { background-tint: $primary 14%; }
-.field.here > Label { color: $primary; text-style: bold; }
-
-#mode { height: 9; margin-bottom: 1; }
-.-wide #mode { height: 15; margin-bottom: 1; }
-
+#lineup { height: 15; margin-bottom: 1; }
+#table { height: 3; }
+#mode { height: 14; margin-bottom: 1; }
+.-wide #mode { height: 20; }
 Choice { width: 1fr; height: 1; }
-
-#go { height: auto; }
-#trouble { color: $dim; width: 1fr; height: auto; padding-left: 2; }
+#summary { height: auto; margin-bottom: 1; }
+#exact { height: 1fr; background: $raised; padding: 1 2; }
+#go { height: 1; margin-bottom: 1; padding: 0 4; }
+#next { width: 17; padding: 0 2; height: 1; background: $primary 75%; color: $background; text-style: bold; }
+#next:focus { background: $primary; text-style: bold underline; }
+#trouble { color: $dim; width: 1fr; height: 1; padding-left: 2; }
 #trouble.wrong { color: $error; text-style: bold; }
-#start { width: auto; margin-left: 18; padding: 0 4; height: 1; background: $primary 75%; color: $background; text-style: bold; }
-#start:focus { background: $primary; text-style: bold underline; }

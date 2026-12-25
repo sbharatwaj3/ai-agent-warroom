@@ -58,7 +58,7 @@ def bar(c: Canvas, x: int, y: int, w: int, value: float, was: float, fill: int, 
 
 def flags(v: View) -> str:
     """Words the header must carry whenever they are true."""
-    return "  ".join(w for w in ("mock run" if v.s.mock else "", v.replay) if w)
+    return "  ".join(w for w in ("demo" if v.s.mock else "", v.replay) if w)
 
 
 def quote(search: Search, width: int) -> str:
@@ -112,7 +112,7 @@ def draw_chips(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme) -> None
     end = x + w
     for code, rule in reversed(v.s.rules.items()):
         if code in YOURS:
-            continue  # the words themselves are on show as "You asked"
+            continue  # the words themselves are on show as "Your rule"
         if rule.round_kind is not v.s.round_kind:
             continue  # what no longer applies would only be one more thing to read
         heat = max(0.0, 1 - (v.now - rule.at) / LIT)
@@ -128,7 +128,7 @@ def draw_chips(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme) -> None
         x += cells(label) + 1
 
 
-def draw_directives(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme, lead: str = "You asked: ") -> None:
+def draw_directives(c: Canvas, x: int, y: int, w: int, v: View, theme: Theme, lead: str = "Your rule: ") -> None:
     """What the viewer has asked for, newest first, on one line."""
     if not v.s.directives:
         return

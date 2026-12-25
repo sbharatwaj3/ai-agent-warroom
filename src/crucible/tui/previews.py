@@ -14,10 +14,10 @@ from .text import fit
 from .theme import THEMES, C, G, P
 
 CHARACTER = {  # what changes in the rules, from contracts.MODE_RULES
-    ArenaMode.WARROOM: "Balanced scoring, the usual five rounds",
-    ArenaMode.TRIBUNAL: "Cross-exam for the last three. Rewards engineering",
-    ArenaMode.COLOSSEUM: "Hits 40% harder, zero is death. Rewards originality",
-    ArenaMode.STUDIO: "The usual rounds on a quiet page. Rewards focus",
+    ArenaMode.WARROOM: "The all-rounder. Originality and usefulness count the same.",
+    ArenaMode.TRIBUNAL: "A court. Attacks are checked by a judge. Best for things that must really work.",
+    ArenaMode.COLOSSEUM: "A fight. Hits are 40% harder. Best when you want something original.",
+    ArenaMode.STUDIO: "A quiet page to read. Best for small, focused ideas.",
 }
 
 

@@ -157,7 +157,7 @@ class Store:
         """Accepts "latest", an id or an unambiguous start of one. LookupError messages are for the user."""
         run_ids = [row["run_id"] for row in self._db.execute("SELECT run_id FROM runs ORDER BY rowid DESC")]
         if not run_ids:
-            raise LookupError('No runs yet. Start one with: crucible run "your topic"')
+            raise LookupError('No runs yet. Start one with: warroom run "your topic"')
         if ref == "latest":
             return run_ids[0]
         if ref in run_ids:
@@ -166,7 +166,7 @@ class Store:
         if len(matches) > 1:
             raise LookupError(f"{ref!r} matches more than one run: {', '.join(matches[:5])}")
         if not matches:
-            raise LookupError(f"No run matches {ref!r}. See them all with: crucible history")
+            raise LookupError(f"No run matches {ref!r}. See them all with: warroom history")
         return matches[0]
 
     def leaderboard(self) -> list[AgentStanding]:

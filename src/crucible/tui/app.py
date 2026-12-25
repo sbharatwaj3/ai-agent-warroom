@@ -4,21 +4,40 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 from textual.app import App
 from textual.theme import Theme as TextualTheme
 from textual.worker import Worker
 
-from crucible.contracts import ArenaEvent, ArenaMode, IdeationBrief, ReplayPort, RunSession
+from crucible.contracts import (
+    AgentId,
+    ArenaEvent,
+    ArenaMode,
+    IdeationBrief,
+    ReplayPort,
+    RoundKind,
+    RunSession,
+)
 
-from .builder import BriefScreen
+from .ask import AskScreen
+from .home import HomeScreen
 from .reel import Reel
 from .reveal import RevealScreen
 from .screens import ArenaScreen, QuitScreen
 from .state import ArenaState
+from .story import CARDS
 from .theme import THEMES, View
 from .widgets import WhisperBar
+
+if TYPE_CHECKING:
+    from crucible.desk import Desk
+    from crucible.providers.registry import Pick
+
+CARD_TIME = 9.0  # seconds a round's card stays by itself
+PROMPT_TIME = 12.0  # seconds the prompt stays once a model has read it back
+PROMPT_LIMIT = 60.0  # and at most, if none does
 
 
 def _textual_theme(mode: ArenaMode) -> TextualTheme:
@@ -38,25 +57,37 @@ def _textual_theme(mode: ArenaMode) -> TextualTheme:
 
 
 class WarRoomApp(App):
-    """Watch one session. Without a session, build a brief first and `launch` it."""
+    """Watch one session, or start at home and choose. `desk` is the way to everything outside the interface."""
 
     CSS_PATH = "crucible.tcss"
     TITLE = "crucible"
     ENABLE_COMMAND_PALETTE = False
+    explain = True  # open a card at each step; tests of the rooms themselves turn it off
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (130, "-wide")]
 
     def __init__(
         self,
         session: RunSession | None = None,
         *,
-        launch: Callable[[IdeationBrief], RunSession] | None = None,
+        desk: Desk | None = None,
+        start: str = "home",
         mode: ArenaMode = ArenaMode.WARROOM,
         clock: Callable[[], float] = time.monotonic,
     ):
         super().__init__()
         for each in ArenaMode:
             self.register_theme(_textual_theme(each))
-        self.session, self.launch, self.clock = session, launch, clock
+        self.session, self.desk, self.opening, self._time = session, desk, start, clock
+        self.ready: list[AgentId] = desk.installed() if desk else []
+        self._frozen_at: float | None = None  # the picture stands still from here; the models do not
+        self._lost = 0.0  # seconds spent frozen so far
+        self._thaw = asyncio.Event()
+        self._thaw.set()
+        self.gate: asyncio.Event | None = None  # clear while a demo waits for its viewer
+        self.holding = False  # a card waits for Enter
+        self._go_on = asyncio.Event()
+        self._card_gone = -1.0  # start of the round whose card was dismissed
+        self.showing_prompt = False  # asked for with i
         self.mode = session.mode if session else mode
         self.theme = self.mode.value  # before the stylesheet is read: it uses the theme's own variables
         self.state = self._live = ArenaState()  # what is on show; the reel shows a second state
@@ -68,6 +99,13 @@ class WarRoomApp(App):
         self._reel_run: Worker | None = None
 
     # --- what the screens ask ---------------------------------------------------------------------
+
+    def clock(self) -> float:
+        return (self._time() if self._frozen_at is None else self._frozen_at) - self._lost
+
+    @property
+    def frozen(self) -> bool:
+        return self._frozen_at is not None
 
     @property
     def still(self) -> bool:
@@ -85,23 +123,49 @@ class WarRoomApp(App):
     def view(self) -> View:
         port = self.replay
         words = "" if port is None else "replay paused" if port.paused else f"replay {port.speed:g}×"
+        if self.frozen:
+            words = "frozen"
         return View(self.state, self.now, self.state.elapsed_ms(self.clock(), live=port is None), words)
 
     # --- life of a run ----------------------------------------------------------------------------
 
     def on_mount(self) -> None:
         if self.session:
-            self._begin()
-        else:
-            self.push_screen(BriefScreen())
+            self.begin(self.session, self.gate)
+            return
+        self.push_screen(HomeScreen())
+        if self.opening == "ask":
+            self.push_screen(AskScreen())
+        elif self.opening == "demo":
+            self.play_demo()
 
-    def start(self, brief: IdeationBrief) -> None:
-        """Called by the brief builder. Whatever `launch` raises is the builder's to show."""
-        self.session = self.launch(brief)
-        self._begin()
+    def look_for_models(self) -> None:
+        self.ready = self.desk.installed()
 
-    def _begin(self) -> None:
-        self.set_mode(self.session.mode)
+    def ask(self) -> None:
+        self.look_for_models()
+        self.push_screen(AskScreen())
+
+    def leave_ask(self) -> None:
+        self.pop_screen()
+
+    def play_demo(self) -> None:
+        """The scripted debate, which waits at every step until its viewer goes on."""
+        gate = asyncio.Event()
+        gate.set()
+        self.begin(self.desk.demo(self.mode, gate), gate)
+
+    def start(self, brief: IdeationBrief, picks: Sequence[Pick]) -> None:
+        """Whatever the desk raises is for the caller to show."""
+        self.begin(self.desk.start(brief, picks))
+
+    def begin(self, session: RunSession, gate: asyncio.Event | None = None) -> None:
+        self.session, self.gate = session, gate
+        self.state = self._live = ArenaState()
+        self.events, self.reel, self.reveal_waits, self._stop = [], None, False, None
+        self.holding = self.showing_prompt = False
+        self._card_gone = -1.0
+        self.set_mode(session.mode)
         self.push_screen(ArenaScreen())
         self._run = asyncio.create_task(self._drive())  # not a Textual worker: only we may cancel it, and once
 
@@ -120,10 +184,37 @@ class WarRoomApp(App):
 
     async def event_sink(self, event: ArenaEvent) -> None:
         """The callback for `session.run`."""
+        await self._curtain(event)
         if event.event_type == "run_started":
             self.events.clear()
         self.events.append(event)
         self._take(event, self._live)
+        if self.gate and event.event_type == "round_started":
+            await self._hold()
+
+    async def _curtain(self, event: ArenaEvent) -> None:
+        """Wait while the picture is frozen; in a demo also let the last scene end before the next step."""
+        while self.frozen:
+            await self._thaw.wait()
+        if self.gate and event.event_type in ("round_started", "champion_crowned", "champion_unmasked"):
+            self.gate.clear()
+            # The end of a scene is a moment on our clock, not something that happens.
+            while not self.still and self.clock() < self._live.busy_until - 1.5:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+            if not self.frozen:
+                self.gate.set()
+
+    async def _hold(self) -> None:
+        self.holding = True
+        self.gate.clear()
+        self._go_on.clear()
+        if wake := getattr(self.screen, "wake", None):
+            wake()
+        try:
+            await self._go_on.wait()
+        finally:
+            self.holding = False
+            self.gate.set()
 
     async def _reel_sink(self, event: ArenaEvent) -> None:
         self._take(event, self.state)
@@ -147,6 +238,52 @@ class WarRoomApp(App):
             self.notify(event.summary, severity="warning", markup=False)
         if wake := getattr(self.screen, "wake", None):
             wake()
+
+    # --- the explaining layer ---------------------------------------------------------------------
+
+    @property
+    def overlay(self) -> str:
+        """What lies over the room: "prompt", "card" or nothing."""
+        s, now = self.state, self.clock()
+        if s.fatal or not s.brief:
+            return ""
+        if self.showing_prompt:
+            return "prompt"
+        if s.unmasked or s.finished or self._card_gone == s.round_at:
+            return ""
+        age = now - s.round_at
+        first = s.round_kind is RoundKind.DIVERGE
+        if self.holding and self.state is self._live:
+            return "prompt" if first else "card"
+        if self.still or s.restarted or not self.explain:
+            return ""
+        if first and not s.concepts:
+            shown = now - s.read_at < PROMPT_TIME if s.reading else now - s.began < PROMPT_LIMIT
+            return "prompt" if shown and (self.replay is None or now - s.began < PROMPT_TIME) else ""
+        return "card" if s.round_kind in CARDS and age < (CARD_TIME if self.replay is None else CARD_TIME / 2) else ""
+
+    def dismiss(self) -> None:
+        """Enter: on with it."""
+        if self.showing_prompt:
+            self.showing_prompt = False
+        else:
+            self._card_gone = self.state.round_at
+            self._go_on.set()
+        self.tick()
+
+    def freeze(self) -> None:
+        if self._frozen_at is None:
+            self._frozen_at = self._time()
+            self._thaw.clear()
+            if self.gate:
+                self.gate.clear()
+        else:
+            self._lost += self._time() - self._frozen_at
+            self._frozen_at = None
+            self._thaw.set()
+            if self.gate:
+                self.gate.set()
+        self.tick()
 
     # --- what the screens do ----------------------------------------------------------------------
 
@@ -187,6 +324,24 @@ class WarRoomApp(App):
         self._reel_run = self.run_worker(self.reel.run(self._reel_sink), group="reel", exit_on_error=False)
         self.tick()
 
+    async def go_home(self) -> None:
+        """Only once a run is over, or from a recording: a live debate is stopped with q."""
+        if self.desk is None:
+            return
+        await self._stopped()
+        if self._reel_run:
+            self._reel_run.cancel()
+        while len(self.screen_stack) > 1 and not isinstance(self.screen, HomeScreen):
+            self.pop_screen()
+        if not isinstance(self.screen, HomeScreen):
+            self.push_screen(HomeScreen())
+        self.session = None
+
+    @property
+    def can_go_home(self) -> bool:
+        over = self._run is None or self._run.done() or self._live.finished
+        return self.desk is not None and (over or self.session is None or self.session.replay is not None or self._live.mock)
+
     @property
     def stopping(self) -> bool:
         return self._stop is not None
@@ -194,7 +349,7 @@ class WarRoomApp(App):
     async def action_quit(self) -> None:
         if self.stopping:
             return
-        live = self._run and not self._run.done() and self.session.replay is None and not self._live.finished
+        live = not self.can_go_home if self.desk else self._run and not self._run.done() and self.session.replay is None and not self._live.finished
         if live and not isinstance(self.screen, QuitScreen):
             self.push_screen(QuitScreen())
         else:

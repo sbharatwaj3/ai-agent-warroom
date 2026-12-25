@@ -16,6 +16,7 @@ from crucible.contracts import MODE_RULES, ArenaMode, RoundKind
 from .arena_canvas import BOLD, Canvas, CanvasView
 from .stages import MODE_NAMES, STAGES
 from .state import ArenaState
+from .story import KEY_HELP, MEANING, ROOM_HELP, draw_card, draw_prompt, draw_strip
 from .text import wrap
 from .theme import NAMES, THEMES
 from .transcript import transcript
@@ -119,7 +120,13 @@ class StageView(CanvasView):
 
     def paint(self, canvas: Canvas) -> None:
         view = self.app.view()
+        over, theme = self.app.overlay, THEMES[self.app.mode]
+        if over == "prompt":
+            draw_prompt(canvas, view, theme)
+            return
         STAGES[self.app.mode].draw(canvas, view)
+        if over == "card":
+            draw_card(canvas, view, theme, "Enter")
         if view.s.fatal:
             self._stopped(canvas, view.s.fatal, THEMES[self.app.mode])
 
@@ -133,8 +140,20 @@ class StageView(CanvasView):
             centre(c, 0, c.w, y + 2 + i, line, theme.text)
 
 
+class Strip(CanvasView):
+    """The two rows that explain, above every room."""
+
+    def paint(self, canvas: Canvas) -> None:
+        draw_strip(canvas, self.app.view(), THEMES[self.app.mode])
+
+
 class ArenaScreen(Animated):
     BINDINGS = [
+        Binding("enter", "go_on", show=False),
+        Binding("space", "freeze", show=False),
+        Binding("i", "prompt", show=False),
+        Binding("question_mark", "help", show=False),
+        Binding("h", "home", show=False),
         Binding("slash", "whisper", show=False),
         Binding("m", "mode", show=False),
         Binding("g", "graveyard", show=False),
@@ -148,6 +167,8 @@ class ArenaScreen(Animated):
     ]
 
     def compose(self) -> ComposeResult:
+        self.strip = Strip(id="strip")
+        yield self.strip
         self.stage = StageView(id="stage")
         yield self.stage
         yield WhisperBar()
@@ -158,10 +179,13 @@ class ArenaScreen(Animated):
 
     def moving(self) -> bool:
         view = self.app.view()
-        return not view.s.fatal and STAGES[self.app.mode].moving(view)
+        if self.app.frozen:
+            return False
+        return not view.s.fatal and (bool(self.app.overlay) or STAGES[self.app.mode].moving(view))
 
     def frame(self) -> None:
         super().frame()
+        self.strip.redraw()
         self.query_one("#whisper").display = self._can_whisper()
         self.show_keys()
 
@@ -176,7 +200,14 @@ class ArenaScreen(Animated):
         if isinstance(self.focused, WhisperBar):
             return self._typing_keys()
         app = self.app
-        out = [("/", "add a rule")] if self._can_whisper() else []
+        over = app.overlay
+        if app.holding or over == "prompt":
+            go = "back" if app.showing_prompt else "go on" if app.holding else "watch them work"
+            return [("Enter", go), *([("/", "add a rule")] if self._can_whisper() else []), ("q", "quit")]
+        out = [("Enter", "close this")] if over else []
+        out += [("/", "add a rule")] if self._can_whisper() else []
+        if app.replay is None and not app.state.finished:
+            out.append(("space", "go on" if app.frozen else "freeze"))
         if app.replay:
             out += [("p", "resume" if app.replay.paused else "pause"), ("+ −", "speed")]
             out += [("n", "next round")] if self._round_ahead() else []
@@ -185,7 +216,8 @@ class ArenaScreen(Animated):
         out.append(("m", f"mode: {MODE_NAMES[app.mode].lower()}"))
         if dead := len(app.state.graveyard()):
             out.append(("g", f"graveyard {dead}"))
-        return [*out, ("t", "transcript"), ("q", "quit")]
+        out += [("i", "your prompt"), ("t", "transcript"), ("?", "help")]
+        return [*out, *([("h", "home")] if app.can_go_home else []), ("q", "quit")]
 
     def _typing_keys(self) -> list[tuple[str, str]]:
         if self.app.reveal_waits:
@@ -211,6 +243,10 @@ class ArenaScreen(Animated):
             return self._can_whisper()
         if action in ("pause", "speed", "next_round"):
             return self.app.replay is not None
+        if action == "go_on":
+            return bool(self.app.overlay)
+        if action == "home":
+            return self.app.can_go_home
         if action == "graveyard":
             return bool(self.app.state.graveyard())
         if action == "blueprint":
@@ -235,10 +271,34 @@ class ArenaScreen(Animated):
         self.app.release_reveal()
 
     async def _send(self, text: str, hard: bool) -> None:
+        if self.app.frozen:
+            self.app.freeze()  # its effect should be seen
         try:
             await self.app.session.inject_directive(text, hard)
         except Exception as error:  # losing the words silently would be worse
             self.app.notify(f"“{text}” was not sent: {error}", severity="error", markup=False)
+
+    def action_go_on(self) -> None:
+        self.app.dismiss()
+
+    def action_freeze(self) -> None:
+        if self.app.holding:
+            self.app.dismiss()
+        elif self.app.replay:
+            self.action_pause()
+        elif not self.app.state.finished:
+            self.app.freeze()
+
+    def action_prompt(self) -> None:
+        if self.app.state.brief:
+            self.app.showing_prompt = not self.app.showing_prompt
+            self.tick()
+
+    def action_help(self) -> None:
+        self.app.push_screen(HelpScreen())
+
+    async def action_home(self) -> None:
+        self.app.run_worker(self.app.go_home(), exit_on_error=False)
 
     def action_whisper(self) -> None:
         self.query_one("#whisper").focus()
@@ -327,6 +387,34 @@ class GraveyardScreen(PageScreen):
         return out
 
 
+class HelpScreen(PageScreen):
+    """What everything on the screen means, in this room."""
+
+    BINDINGS = [Binding("question_mark", "app.pop_screen", show=False)]
+
+    def words(self) -> Text:
+        t = self.palette
+        ink, dim, lit = (Style(color=hexes(k)) for k in (t.text, t.dim, t.accent))
+        bold = Style(bold=True)
+        out = Text().append("What am I looking at?\n\n", lit + bold)
+        out.append(f"{ROOM_HELP[self.app.mode]}\n\n", ink)
+        out.append(
+            "The two rows at the top are the same in every room: the five steps, and what is happening now. "
+            "α, β, γ and so on are only labels for the ideas. They stand in for the authors, who stay secret until the end.\n\n",
+            ink,
+        )
+        out.append("What the attacks mean\n", lit + bold)
+        for tag, meaning in MEANING.items():
+            out.append(f"{tag:<14}", Style(color=hexes(t.damage_text), bold=True))
+            out.append(meaning.removeprefix("it says ") + "\n", ink)
+        out.append("fatal, major and minor say how bad it is: the worse, the more health it costs.\n\n", dim)
+        out.append("Keys\n", lit + bold)
+        for key, what in KEY_HELP:
+            out.append(f"{key:<14}", ink + bold)
+            out.append(what + "\n", ink)
+        return out
+
+
 def _name(agent: str) -> str:
     return next((words for key, words in NAMES.items() if key.value == agent), agent)
 
@@ -362,7 +450,7 @@ class QuitScreen(ModalScreen):
         yield Static(id="quit")
 
     def on_mount(self) -> None:
-        self._say("Stop the run?", "The three CLIs are ended. What has been said so far is saved.", True)
+        self._say("Stop the run?", "The models are stopped. What has been said so far is saved, but there is no winner.", True)
 
     def _say(self, head: str, body: str, ask: bool) -> None:
         t = THEMES[self.app.mode]
@@ -383,5 +471,5 @@ class QuitScreen(ModalScreen):
 
     def action_stop(self) -> None:
         if not self.app.stopping:
-            self._say("Stopping", "Waiting for the three CLIs to end.", False)
+            self._say("Stopping", "Waiting for the models to stop.", False)
             self.app.run_worker(self.app.leave(), exit_on_error=False)
