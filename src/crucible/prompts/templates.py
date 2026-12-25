@@ -564,6 +564,7 @@ class TemplateCompiler:
             "## Attacks on the champion, made before its last rebuild",
             _render_attacks(champion, champion.slot_id, attacks),
             "## What the judges said" if ballots else "",
+            "The champion won the count. A judge's points for its own concept are thrown away, so the places below need not add up to a win. Do not call the champion a runner-up, and do not discuss the counting." if ballots else "",
             _render_ballots(ballots, champion, runners_up),
             "## Runners-up" if others else "",
             *others,

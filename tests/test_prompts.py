@@ -276,3 +276,14 @@ def test_cross_examination_tests_the_repair_instead_of_trusting_it():
     # Live, all six charges were overruled because a rebuilt concept always looks as if it has an answer.
     prompt = TemplateCompiler().cross_exam(IdeationBrief(topic="t"), [], [], [])
     assert "find out whether the answer holds" in prompt and "is not a test" in prompt
+
+
+def test_the_writer_knows_why_a_winner_may_not_be_first_on_every_ballot():
+    from crucible.contracts import RankedBallot
+
+    concepts = [ConceptPitch(slot_id=s, codename=n, one_liner="o", why_existing_tools_fail="w", hard_technical_spine="h",
+                             day_30_retention_hook="d", novelty_bet="n") for s, n in (("α", "One"), ("β", "Two"))]  # fmt: skip
+    ballot = RankedBallot(first_place_slot="β", second_place_slot="α", decisive_rationale="because")
+    text = TemplateCompiler().synthesis(IdeationBrief(topic="t"), [], concepts[0], [], [ballot], concepts[1:])
+    assert "won the count" in text
+    assert "won the count" not in TemplateCompiler().synthesis(IdeationBrief(topic="t"), [], concepts[0], [], [], concepts[1:])
