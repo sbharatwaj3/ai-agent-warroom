@@ -29,12 +29,12 @@ def draw_verdict(c: Canvas, name: str, age: float, ground: int = GOLD, head: str
     """`name` in black on a band of `ground` that fills most of the room."""
     if age >= HOLD + OPEN:
         return
-    rows = min(c.h - 4, 32)
+    rows = min(c.h - 4, 28)  # stops short of the docket, which stays whole
     slam = max(0.0, 1 - age / 0.2)
     shake = round(4 * sin(age * 65) * max(0.0, 1 - age / 0.5))
     band = Canvas(c.w, min(c.h, rows + 2 * int(slam * 6)))
     band.clear(mix(ground, 0xFFFFFF, slam * 0.7))
-    plate = name_plate(name, c.w - 6, rows - 6, ((BIG, 3), (BIG, 2), (BIG, 1), (SMALL, 1)))
+    plate = name_plate(name, c.w - 6, rows - 5, ((BIG, 3), (BIG, 2), (BIG, 1), (SMALL, 1)))
     if plate:
         font, scale, lines = plate
         step = (font.height + 2) * scale

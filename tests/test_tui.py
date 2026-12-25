@@ -1192,4 +1192,4 @@ async def test_the_builder_says_what_each_mode_changes_and_how_long_a_run_takes(
     async with app.run_test(size=(160, 44)) as pilot:
         await settle(pilot, lambda: "15 to 20 minutes" in seen(app))
         text = " ".join(seen(app).split())
-        assert "cross-exam" in text and "40%" in text and "general (default)" in text
+        assert "Cross-exam" in text and "40%" in text and "general (default)" in text
