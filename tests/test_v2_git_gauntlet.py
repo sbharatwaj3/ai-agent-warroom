@@ -333,7 +333,7 @@ async def test_a_failing_test_is_proof(tmp_path):
     (proof,) = verdict.proven_failures
     assert proof.reproducer_file == file and proof.exit_code == 1 and proof.tests_failed == 1
     assert proof.test_command == [*PYTEST, file]
-    assert "adding a negative number works" in proof.root_cause_summary and "assert 2 == 0" in proof.root_cause_summary
+    assert proof.root_cause_summary == "adding a negative number works" and "assert 2 == 0" in proof.stdout_tail
     assert "assert 2 == 0" in proof.stdout_tail and str(path) not in proof.stdout_tail
     assert (path / file).read_text("utf-8") == HIT  # it goes back to the builder with it
     assert (verdict.builder, verdict.reviewer, verdict.attempt) == (AgentId.CLAUDE, AgentId.GPT, 1)

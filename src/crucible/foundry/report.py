@@ -177,4 +177,6 @@ def _rules(result: BuildDebrief) -> list[str]:
 def _without_home(text: str) -> str:
     """These files get shared, and the home folder usually contains somebody's name."""
     home = Path.home()
-    return text.replace(home.as_posix(), "~").replace(str(home), "~")
+    for spelled in (str(home).replace("\\", "\\\\"), str(home), home.as_posix()):  # escaped, as in quoted Python text, first
+        text = text.replace(spelled, "~")
+    return text

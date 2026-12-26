@@ -360,7 +360,10 @@ class GauntletEngine:
             cause = f"The tests did not finish in {self._test_timeout:g} seconds"
         elif shot.failures:
             first = shot.failures[0]
-            cause = f"{_in_words(first.test)}: {(first.message.strip().splitlines() or ['it failed'])[0]}"
+            said = (first.message.strip().splitlines() or [""])[0]
+            # A test is named after what it found. A bare comparison adds values and paths, but no sense.
+            bare = re.match(r"(?:AssertionError: )?assert\b|AssertionError$", said)
+            cause = _in_words(first.test) if bare or not said else f"{_in_words(first.test)}: {said}"
         else:
             errors = re.findall(r"^E? *(\w*(?:Error|Exception)\b.*)$", shot.ran.output, re.M)
             lines = shot.ran.output.strip().splitlines()

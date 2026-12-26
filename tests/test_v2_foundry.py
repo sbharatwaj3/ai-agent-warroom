@@ -1644,3 +1644,13 @@ async def test_closing_at_any_moment_leaves_something_to_go_on_with(shop, tmp_pa
             assert result.all_tests_passed and len(result.commits) == len(result.merged_nodes) == 4, steps
         recorded = s.store.load_events(s.scheduler.build.run_id)
         assert [e.seq for e in recorded] == list(range(1, len(recorded) + 1))
+
+
+def test_no_spelling_of_the_home_folder_gets_into_a_report():
+    from pathlib import Path
+
+    from crucible.foundry.report import _without_home
+
+    home = Path.home()
+    for spelled in (str(home), home.as_posix(), str(home).replace("\\", "\\\\")):
+        assert home.name not in _without_home(f"in {spelled}/x it said '{spelled}'")
