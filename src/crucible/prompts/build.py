@@ -53,13 +53,13 @@ Pass the clock, randomness, folders and anything from outside as arguments with 
 - {layout}
 - Give exact file names where you can. `*` stays inside a folder, `**` spans folders. Forward slashes, no spaces, no brackets or braces.
 - Two parts must never cover the same file, unless one depends on the other. The shared files belong to the foundation alone.
-- Name each test file, such as `{example}`. `{attack}` is kept free for the rivals, so patterns that would cover it, such as `{wide}`, are refused.
+- Every part and the assembly own at least one test file, named exactly, such as `{example}`. `{attack}` is kept free for the rivals, so patterns that would cover it, such as `{wide}`, are refused.
 - Nobody may touch project, package or lock files ({toolchain}): {who_writes}
 
 ## What to put in each field
 
 - `project_name`, `summary`, `stack`: as described. The summary is read by somebody who does not program.
-- `foundation_instructions`: the shared files in full, as code, with the meaning of each field, its unit and its limits. Also asks for {smoke}
+- `foundation_instructions`: the shared files in full, as code, with the meaning of each field, its unit and its limits. Ask there for {smoke}
 - `parts`: for each,
   - `node_id`, `title`, `blurb`: what a spectator reads while it is being built. Say what it does, not how.
   - `instructions`: its purpose in one sentence; every public name with its exact signature; the rules it follows; what happens at the edges and with bad input, down to which error is raised; one worked example with input and result; what is not its job.
@@ -102,7 +102,7 @@ def plan(
             wide=f"{profile.attack_glob.rpartition('/')[0]}/**",
             toolchain="pyproject.toml, package.json, Cargo.toml, uv.lock and the like",
             who_writes="this build leaves them as they are.",
-            smoke="a test that they can be imported.",
+            smoke="a small test that uses them, if there are any.",
         )
     else:
         task = PLAN_TASK.format(
@@ -115,7 +115,7 @@ def plan(
             wide="tests/**",
             toolchain="pyproject.toml, package.json, .gitignore, lock files",
             who_writes="they are written for you, with pytest or `node --test` ready to use.",
-            smoke="`tests/test_smoke.py` (or `tests/smoke.test.js`), a test that they can be imported.",
+            smoke="`tests/test_smoke.py` (or `tests/smoke.test.js`), a small test that they can be imported and used.",
         )
     heading = "The feature the user wants" if profile else "What to build"
     return _join(
@@ -156,6 +156,7 @@ GROUND_RULES = """\
 - Change only your files. Anything else you change is thrown away and the attempt counts as failed. If you miss something in a shared file, solve it inside your own files and mention it at the end.
 - Do not run git, do not install anything, do not use the network. {packages}
 - Finish the work. No stubs, no TODOs, no made-up results where real behaviour is asked for.
+- It has to run on Windows, macOS and Linux. Read and write text as UTF-8, and do not crash when a terminal cannot show a character.
 - Never weaken, skip or delete a test to make it pass.
 - Run the tests until they all pass. What counts is our own run of them afterwards, not what you report."""
 

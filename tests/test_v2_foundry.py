@@ -626,7 +626,8 @@ class FakeChecker:
             return passed, failing("", "two parts disagree")
         for name, text in texts.items():
             if "gauntlet" in name and (needle := text.partition("needs ")[2]) and needle not in everything:
-                return passed, failing(name, f"{needle} is missing")
+                said = f"FAILED {name}::test_it"  # a plain run of all tests does not know whose test it was
+                return passed, failing("", f"{needle} is missing").model_copy(update={"stdout_tail": said})
         return passed, None
 
     async def attack(self, task, path, profile, reviewer, *, attempt, directives, emit):
@@ -1106,6 +1107,28 @@ async def test_a_builder_cannot_soften_the_rivals_test(shop):
     s.work = work
     await s.run()
     assert s.of("scope_violation")[0].payload["files"] == ["tests/test_gauntlet_engine.py"]
+    assert s.path_of("engine")[-1] == "MERGED"
+    assert "GUARD is missing" in [t for t in s.turns if t.kind == "fix"][1].prompt  # still what has to be repaired
+
+
+async def test_a_rivals_test_is_recognised_when_it_fails_again(shop):
+    s = shop(SEATS, ONE)
+    s.checker.attacks["engine"] = ["needs NONSENSE"]
+
+    def work(turn):
+        if turn.kind == "fix" and turn.attempt == 2:
+            lay_part(turn.cwd, turn.globs, "a try")
+            return ok(turn)
+        if turn.kind == "fix":
+            assert "# needs NONSENSE" in turn.prompt
+            return ok(turn, "Nobody asked for that.")
+        if turn.kind == "triage":
+            (turn.cwd / "tests/test_gauntlet_engine.py").unlink()
+            return ok(turn, "The test was wrong.")
+
+    s.work = work
+    await s.run()
+    assert [k for k, _, _ in s.turns_on("engine")] == ["build", "fix", "fix", "triage"]
     assert s.path_of("engine")[-1] == "MERGED"
 
 
@@ -1603,3 +1626,21 @@ async def test_reports_do_not_contain_the_home_folder(shop, monkeypatch):
     result = await s.run()
     text = (default_runs_dir() / result.run_id / "BUILD_DEBRIEF.md").read_text(encoding="utf-8")
     assert s.tmp.as_posix() not in text and "~/out" in text
+
+
+@pytest.mark.parametrize("start", range(4))
+async def test_closing_at_any_moment_leaves_something_to_go_on_with(shop, tmp_path, start):
+    for steps in range(4 + start * 7, 230, 28):
+        s = shop(SEATS, draft(), repo=tmp_path / f"out-{steps}")
+        s.checker.attacks["engine"] = ["needs fix"]
+        run = asyncio.ensure_future(s.run())
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        run.cancel()
+        await asyncio.wait({run})
+        if run.cancelled() and s.scheduler.build.phase != "done":
+            assert not s.keeper or not s.keeper.half_merged
+            result = await s.run(s.resumed())
+            assert result.all_tests_passed and len(result.commits) == len(result.merged_nodes) == 4, steps
+        recorded = s.store.load_events(s.scheduler.build.run_id)
+        assert [e.seq for e in recorded] == list(range(1, len(recorded) + 1))

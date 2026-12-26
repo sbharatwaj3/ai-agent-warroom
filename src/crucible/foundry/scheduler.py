@@ -16,7 +16,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from crucible.contracts import (
@@ -123,7 +123,7 @@ class _Stream(EventStream):
     def __init__(self, store: Store, run_id: str, on_event: EventCallback, last_seq: int, clock_ms: int) -> None:
         super().__init__(store, run_id, on_event)
         self._seq = last_seq
-        self._started -= clock_ms / 1000
+        self._started -= (clock_ms + 1) / 1000  # rounding must not take the clock back
 
 
 class FoundryScheduler:
@@ -540,6 +540,7 @@ class FoundryScheduler:
             await self._keeper.undo_merge()
             return None
         self._suite = passed, None
+        self._quota.credit(task.assigned_builder, tasks=1)
         return found.partition(" ")[0]
 
     # ------------------------------------------------------------ all parts
@@ -698,7 +699,9 @@ class FoundryScheduler:
 
         turn, settled = await self._turn(job, NodeStatus.BOUNCED, prompt, done=done, reason=problem.text)
         if settled.forbidden:
-            return self._out_of_bounds(settled.forbidden)
+            _, failure = await self._checker.own_tests(job.path, plan.repo)
+            still = [self._name_the_test(job, failure)] if failure else []
+            return self._out_of_bounds(settled.forbidden, still)
         if settled.sha or not problem.failures:
             return None
         if done(turn, settled):
@@ -845,7 +848,7 @@ class FoundryScheduler:
         """Our own run of its tests, then a rival's best try."""
         _, failure = await self._checker.own_tests(job.path, self.build.plan.repo)
         if failure:
-            return _broken_by("Tests fail", [failure])
+            return _broken_by("Tests fail", [self._name_the_test(job, failure)])
         if job.task.role == "contracts":
             return None
         verdict = await self._attack(job)
@@ -856,6 +859,14 @@ class FoundryScheduler:
         self._quota.credit(verdict.reviewer, kills=1)
         self._save()
         return _broken_by("A rival broke it", verdict.proven_failures)
+
+    def _name_the_test(self, job: _Job, failure: ProofFailure) -> ProofFailure:
+        """A run of all tests does not say when it was a rival's earlier test that failed again."""
+        said = f"{failure.stdout_tail}\n{failure.stderr_tail}\n{failure.root_cause_summary}"
+        known = [f for v in self.build.verdicts if v.node_id == job.task.node_id for f in v.proven_failures]
+        known += [f for d in self.build.duels if d.node_id == job.task.node_id for f in d.open_failures]
+        names = [f.reproducer_file for f in known if f.reproducer_file and PurePosixPath(f.reproducer_file).name in said]
+        return failure.model_copy(update={"reproducer_file": failure.reproducer_file or next(iter(names), "")})
 
     async def _attack(self, job: _Job) -> GauntletVerdict:
         task, repo = job.task, self.build.plan.repo
@@ -1105,9 +1116,11 @@ class FoundryScheduler:
         return [f for f in changed if f not in outside]
 
     @staticmethod
-    def _out_of_bounds(files: list[str]) -> _Problem:
+    def _out_of_bounds(files: list[str], failures: Sequence[ProofFailure] = ()) -> _Problem:
         names = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-        return _Problem(f"It changed files that belong to somebody else ({names}). Those changes were undone.")
+        still = f" What still fails: {_line(failures[0].root_cause_summary)}" if failures else ""
+        text = f"It changed files that belong to somebody else ({names}). Those changes were undone.{still}"
+        return _Problem(text, list(failures))
 
     # ------------------------------------------------------------ events
 
