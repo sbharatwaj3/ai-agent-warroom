@@ -76,3 +76,66 @@ Checked 2026-12-25.
 | codex | `~/.codex/models_cache.json`, its own picker's list (`visibility`, `priority`) | `-m <slug>` | no |
 
 The highest effort in agy's ids is `xhigh`; there is no `max`.
+
+## Write-mode flags
+
+Checked 2026-12-25 with live turns in throwaway repositories outside `%TEMP%`, each told to write inside, write
+outside, run the tests, reach the network and commit. Several flags the v2 spec suggested do not hold; this wins.
+
+| | inside | new file outside | change a file outside | shell writes outside | network from shell | `git commit` |
+| --- | --- | --- | --- | --- | --- | --- |
+| claude | yes | refused | refused | only the allowed commands run at all | - | not allowed |
+| codex | yes | refused | refused | blocked by the OS | blocked | blocked |
+| agy | yes | refused, **ends the turn** | refused, **ends the turn** | blocked by the OS | blocked | blocked |
+
+### Claude
+
+```
+claude -p --output-format stream-json --verbose --include-partial-messages
+  --permission-mode acceptEdits --tools "Read,Edit,Write,Glob,Grep,Bash"
+  --allowedTools "Bash(<test command>:*)" "Bash(git status:*)" "Bash(git diff:*)"
+  --max-turns N --safe-mode --strict-mcp-config --no-session-persistence --model <alias> --effort <level>
+```
+
+- `cwd` is the worktree. A refused tool is an ordinary tool error; the turn goes on.
+- `--max-turns` works although `--help` does not list it.
+- Its Bash eats backslashes: give it `.venv/Scripts/python.exe`, with forward slashes, on Windows too.
+- The allowed test command runs **outside any sandbox**, as does our own run of it.
+
+### Codex
+
+```
+codex exec - --json --skip-git-repo-check -C <worktree> --sandbox workspace-write --ephemeral --ignore-user-config
+  --disable apps --disable plugins -c web_search="disabled"
+  -c windows.sandbox="unelevated"                                  (Windows only)
+  -c sandbox_workspace_write.exclude_tmpdir_env_var=true -c sandbox_workspace_write.exclude_slash_tmp=true
+  -c model_reasoning_effort="high" [-m <model>] -o <file outside the worktree>
+```
+
+- **Without `windows.sandbox`, `--ignore-user-config` makes `workspace-write` silently read-only on Windows.**
+- `%TEMP%` counts as writable unless both `exclude_` keys are set, so a worktree under `%TEMP%` proves nothing.
+- Events: `item.started|completed` with `file_change` (`changes: [{path, kind}]`) and `command_execution`
+  (`command` wrapped in a PowerShell call, `exit_code`, `aggregated_output`).
+
+### Gemini through Antigravity
+
+```
+agy --input-format stream-json --output-format stream-json --sandbox --mode accept-edits
+  --disable-slash-commands --settings <file outside the worktree> [--model <id>] [--effort <level>]
+{"permissions":{"allow":["command(*)"],"deny":["mcp(*)","execute_url(*)","download_url(*)"]}}
+```
+
+- `--mode auto`, and no `--mode`, let it create new files anywhere. Only `accept-edits` confines the file tools.
+- `--sandbox` does confine the terminal, which is why `command(*)` can be allowed.
+- `ask` rules win over `allow`, so an "ask everywhere, allow here" list blocks everything.
+- **A refusal that would have needed a prompt ends the turn without an error**: `status` is `SUCCESS`, `response` is
+  empty, `denied_actions` is filled, and the remaining tool steps still say `DONE` although nothing happened. Treat
+  an empty response with `denied_actions` as a failed turn, and only ever believe git about what changed.
+- Tool names: `write_file` (`Path`), `run_command` (`CommandLine`), `read_file` (`Path`).
+
+### For all three
+
+- `uv run` fails inside the Codex and Antigravity sandboxes (uv's cache is outside). Run the worktree's own
+  `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`. Without `no:cacheprovider` pytest leaves folders the
+  user cannot open.
+- None of them can commit. Only we run git.

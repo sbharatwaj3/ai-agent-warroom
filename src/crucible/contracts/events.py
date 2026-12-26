@@ -38,6 +38,30 @@ run_completed     {export_dir, duration_ms}
 In the synthesis round `agent` is null on agent_stream_chunk and web_search: the writer is usually the
 champion's author, so naming it would unmask the champion early.
 
+The second act (every one of these about a part carries `node_id`):
+
+build_started     {run_id, entry_kind, project_name, request, mode, mock, agents: [agent...], models: {agent: label},
+                   repo_path, resumed: bool}   the first event of a build; in `ship` it follows champion_unmasked
+plan_created      {plan: {...ExecutionPlan}}   agent=architect; sent again if the gate changed it
+launch_gate_ready {packages: [..], calls: [fewest, most], uncommitted_files: int}
+gate_decided      {approved, duels: [node_id..], constraints: [..]}
+node_status       {status, bounce: int, max_bounces, builder, reviewer: agent|null, files: int, reason}
+                                               agent=who holds it now, if anybody
+node_tool_activity {kind: "edit"|"run"|"read"|"search", target, ok: bool|None}      agent
+scope_violation   {files: [..]}                agent=who did it
+gauntlet_attack   {phase: "writing"|"running", file, title}      agent=attacker
+gauntlet_verdict  {passed, attempt, tests_run, tests_failed, reviewed: bool, summary,
+                   proven: [{title, file, excerpt}], unproven: [..]}      agent=attacker
+duel_started      {contestants: [agent..]}
+duel_cell_result  {attacker, defender, passed, tests_run, tests_failed, excerpt}
+duel_winner       {winner, pass_rates: {agent: 0..1}, latency_ms: {agent: ms}, decided_by, archive_dir}   agent=winner
+provider_cooldown {status, until_ms: wall clock or 0, reason, moved_to: agent|null}  agent; status HEALTHY = it is back
+node_merged       {commit, files: int, insertions, deletions, tests_passed}      agent=builder
+node_escalated    {reason, worktree, reproducer}
+build_completed   {debrief: {...BuildDebrief}}  followed by run_completed
+
+A build has no secrets: its events always say who did what.
+
 All slots in payloads and target_slot are Greek slots ("α".."ζ"), never finalist labels.
 """
 
@@ -72,6 +96,23 @@ EventType = Literal[
     "hard_steer",
     "run_error",
     "run_completed",
+    # the second act
+    "build_started",
+    "plan_created",
+    "launch_gate_ready",
+    "gate_decided",
+    "node_status",
+    "node_tool_activity",
+    "scope_violation",
+    "gauntlet_attack",
+    "gauntlet_verdict",
+    "duel_started",
+    "duel_cell_result",
+    "duel_winner",
+    "provider_cooldown",
+    "node_merged",
+    "node_escalated",
+    "build_completed",
 ]
 
 
@@ -94,6 +135,7 @@ class ArenaEvent(BaseModel):
     round_kind: RoundKind | None = None
     agent: AgentId | None = None
     target_slot: str | None = None
+    node_id: str | None = None  # the part of a build this is about
     rule: RuleCode | None = None
     visual_state: AgentVisualState | None = None
     summary: str = ""

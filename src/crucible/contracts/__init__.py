@@ -1,4 +1,26 @@
 from .events import AgentVisualState, ArenaEvent, EventType, ProviderHealth
+from .foundry import (
+    ASSEMBLY,
+    DONE_STATUSES,
+    FOUNDATION,
+    STATUS_WORDS,
+    BuildDebrief,
+    DuelCellResult,
+    DuelOutcome,
+    ExecutionPlan,
+    GateDecision,
+    GauntletVerdict,
+    NodeStatus,
+    PartDraft,
+    PipelineEntryKind,
+    PlanDraft,
+    ProofFailure,
+    ProviderQuotaState,
+    ProviderQuotaStatus,
+    RepoProfile,
+    WorkspaceTurnResult,
+    WorktreeTask,
+)
 from .interfaces import (
     AgentProvider,
     EventCallback,
@@ -8,12 +30,17 @@ from .interfaces import (
     RunSession,
 )
 from .markers import (
+    WORK_KINDS,
     attack_marker,
     concept_marker,
     doomed_marker,
+    files_marker,
     find_attack_markers,
     find_concept_slots,
     find_doomed_slot,
+    find_files,
+    find_work,
+    work_marker,
 )
 from .models import (
     AGENT_NAMES,
@@ -59,6 +86,7 @@ from .rules import (
     TAG_WORDS,
     ModeRules,
 )
+from .workshop import BuildSession, Checker, Emit, Keeper, Quota, WorkshopError
 
 __all__ = [
     "MODE_RULES", "MUTATION_HEAL", "OVERRULED_HEAL", "ROUND_INDEX", "ROUND_TITLES", "SUSTAINED_DAMAGE", "TAG_WORDS", "ModeRules",
@@ -70,4 +98,5 @@ __all__ = [
     "RuleCode", "Ruling", "RulingDraft", "RunSession", "Severity", "SlotScores", "UserDirective",
     "VerdictTag", "attack_marker", "concept_marker", "doomed_marker", "find_attack_markers",
     "find_concept_slots", "find_doomed_slot", "strict_json_schema",
+    "ASSEMBLY", "BuildDebrief", "DONE_STATUSES", "DuelCellResult", "DuelOutcome", "ExecutionPlan", "FOUNDATION", "GateDecision", "GauntletVerdict", "NodeStatus", "PartDraft", "PipelineEntryKind", "PlanDraft", "ProofFailure", "ProviderQuotaState", "ProviderQuotaStatus", "RepoProfile", "STATUS_WORDS", "WorkspaceTurnResult", "WorktreeTask", "BuildSession", "Checker", "Emit", "Keeper", "Quota", "WorkshopError", "WORK_KINDS", "files_marker", "find_files", "find_work", "work_marker",
 ]

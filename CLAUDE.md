@@ -27,3 +27,19 @@
 - The demo always answers `DEMO_BRIEF`; ideas on screen must fit the question on screen.
 - Tests never touch the real home folder (`tests/conftest.py`): settings, database and results all go to a temporary one.
 - Bare `python` can hang on Windows (Store alias). Use `uv run python`.
+
+## CRUCIBLE v2 Foundry & Gauntlet Invariants
+- Preserve 100% backward compatibility with v1 Ideation (`run`, `replay`, `history`, `export`, `doctor`) and all existing v1 tests.
+- `src/crucible/contracts/` is FROZEN after Wave 0. Wave 1 parallel agents MUST NOT edit `src/crucible/contracts/`, `pyproject.toml`, `cli.py`, `runtime.py`, or sibling directories.
+- Hostile QA Independence: `assigned_reviewer` MUST NEVER equal `assigned_builder` when >= 2 providers are healthy.
+- Proof-or-Shut-Up Rule: A Hostile Reviewer CANNOT bounce a worktree with prose alone; the orchestrator MUST execute the reviewer's reproducer test and observe a real non-zero failure exit code.
+- Bounded Bounces: Never exceed `max_bounces` (default 2) per worktree; escalate cleanly instead of infinite-looping.
+- Existing-Repo Safety (`crucible feat`): NEVER mutate the user's current branch or dirty working tree directly; always isolate work inside `.crucible_wt/` (excluded via `.git/info/exclude`) and a dedicated `crucible/<slug>` integration branch.
+- Subprocess Safety: Pass large prompts via stdin or external temp files (never inside the git worktree); scrub `ANTHROPIC_API_KEY` and `CLAUDECODE`; always check `is_error == true` on Claude output.
+- Write access: use exactly the write-mode flags in `docs/cli-flags-verified.md`. Never pass a flag that skips permissions or a sandbox. Models never run git and never install packages: we do, and only packages named in the approved plan.
+- A model's report is not evidence. What changed comes from git, what works comes from an exit code we saw.
+- Tests we run on model-written code get an environment without anything that looks like a secret.
+
+## v2 Verification Commands
+- Doctor (with write sandbox check): `uv run warroom doctor --write-check`
+- End-to-end mock demo (debate, build, attack): `uv run warroom ship "demo tool" --mock --auto-ship`

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol, TypeVar
 
 from pydantic import BaseModel
 
 from .events import ArenaEvent, ProviderHealth
+from .foundry import WorkspaceTurnResult
 from .models import (
     AgentId,
     ArenaMode,
@@ -43,6 +44,26 @@ class AgentProvider(Protocol):
         on_event: EventCallback,
     ) -> T:
         """Raises ProviderError. Cancelling the task must kill the whole child process tree."""
+        ...
+
+    async def invoke_workspace(
+        self,
+        *,
+        cwd: str,
+        prompt: str,
+        owned_globs: list[str],
+        max_turns: int,
+        timeout_seconds: int,
+        on_event: EventCallback,
+        effort: str = "high",
+        commands: Sequence[list[str]] = (),
+    ) -> WorkspaceTurnResult:
+        """One turn that may edit files inside `cwd` and nowhere else, and run `commands` (the project's tests).
+
+        `owned_globs` is what the prompt asked it to touch; the caller checks that with git afterwards.
+        Never raises for something the model or its CLI did: that is `ok=False`. Sends `node_tool_activity`,
+        `agent_state`, `agent_stream_chunk` and `model_reported` events; the caller adds the node.
+        Cancelling the task must kill the whole child process tree."""
         ...
 
 
