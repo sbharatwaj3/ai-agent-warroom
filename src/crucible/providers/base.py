@@ -11,7 +11,7 @@ import shutil
 import signal
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -25,8 +25,11 @@ from crucible.contracts import (
     EventCallback,
     ProviderError,
     ProviderHealth,
+    WorkspaceTurnResult,
     strict_json_schema,
 )
+
+from .limits import read_refusal
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -37,6 +40,10 @@ _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _AUTH_PROBLEM = re.compile(
     r"\b(?:log ?in|logged[ -]?in|auth|authenticat\w*|authori[sz]ation|unauthori[sz]ed|credentials?|401)\b", re.I
 )
+
+
+_SHELL = re.compile(r"""^"?[^"']*?(?:(?:powershell|pwsh)(?:\.exe)?"?(?:\s+-\w+)*?\s+-Command|(?:ba|z|da)?sh"?\s+-l?c)\s+""", re.I)
+_ACTIVITY = {"edit": "changed", "run": "ran", "read": "read", "search": "looked for"}
 
 
 @dataclass(frozen=True)
@@ -318,11 +325,30 @@ def parse_answer[M: BaseModel](raw: Any, model: type[M]) -> M:
     raise error
 
 
+def short_command(command: str, cwd: Path | None) -> str:
+    """What was run, without the shell around it and without the folder it ran in."""
+    if wrapper := _SHELL.match(command):
+        command = command[wrapper.end():].strip()
+        if len(command) > 1 and command[0] == command[-1] and command[0] in "\"'":
+            command = command[1:-1].replace('\\"', '"')
+    if cwd:
+        for folder in (str(cwd), cwd.as_posix()):
+            command = re.sub(rf"""^cd ["']?{re.escape(folder)}["']?\s*(?:&&|;)\s*""", "", command, flags=re.I)
+            command = re.sub(re.escape(folder) + r"[\\/]", "", command, flags=re.I)
+    return " ".join(command.split())
+
+
 class Turn:
     """Parser for one CLI run. Subclasses read their JSON lines in `feed` and report through here."""
 
-    def __init__(self, agent: AgentId):
-        self.agent = agent
+    def __init__(self, agent: AgentId, cwd: Path | None = None):
+        """`cwd` is set for a turn that may change the files in it."""
+        self.agent, self.cwd = agent, cwd
+        self.ended = False  # the CLI said that the turn is over
+        self.refused: list[str] = []  # what stopped the turn, if a refusal did
+        self.outside: list[str] = []  # files it asked for that are not in `cwd`
+        self.files_touched: list[str] = []
+        self.commands_run: list[str] = []
         self.events: list[ArenaEvent] = []
         self.answer_value: Any = None
         self.error: str | None = None
@@ -361,6 +387,33 @@ class Turn:
         self.state(AgentVisualState.SEARCHING_WEB)
         self.emit("web_search", url_or_query=query, payload={"kind": kind}, summary=f"{kind}: {query}")
 
+    def tool(self, kind: str, target: str, ok: bool | None = None) -> None:
+        """Something done to the worktree. `ok` is None while a command is still running."""
+        if self.cwd is None:
+            return
+        if kind in ("edit", "read"):
+            target, inside = self._place(target)
+            if not inside:
+                self.outside.append(target)
+            elif kind == "edit" and ok and target not in self.files_touched:
+                self.files_touched.append(target)
+        elif kind == "run":
+            target = short_command(target, self.cwd)
+            if ok is not None:
+                self.commands_run.append(target)
+        self.state(AgentVisualState.DRAFTING if kind == "edit" else AgentVisualState.THINKING)
+        self.flush()
+        self.emit("node_tool_activity", summary=f"{_ACTIVITY[kind]} {target}"[:200],
+                  payload={"kind": kind, "target": target[:200], "ok": ok})
+
+    def _place(self, path: str) -> tuple[str, bool]:
+        """A path as people should read it, and whether it is in the worktree."""
+        full = Path(self.cwd, path).resolve()
+        try:
+            return full.relative_to(self.cwd.resolve()).as_posix(), True
+        except ValueError:
+            return f"…/{full.name}", False  # the rest is somebody's home folder
+
     def new_block(self) -> None:
         self.flush()
         self._block, self._json, self._pos = "", "", 0
@@ -369,7 +422,7 @@ class Turn:
         """Model text: prose is shown as is, a JSON answer only as the sentences inside it."""
         first = not self._block.strip()
         self._block += delta
-        if self._block.lstrip().startswith(("{", "`")):
+        if self.cwd is None and self._block.lstrip().startswith(("{", "`")):
             self.draft(self._block if first else delta)
         elif delta:
             self.state(AgentVisualState.THINKING)
@@ -425,6 +478,12 @@ class CliProvider:
         """Arguments after the executable. `files` is a throwaway directory for schema and output."""
         raise NotImplementedError
 
+    def build_workspace_command(
+        self, files: Path, *, cwd: str, commands: Sequence[list[str]], max_turns: int, effort: str
+    ) -> list[str]:
+        """The same for a turn that may change the files in `cwd` and run `commands`."""
+        raise NotImplementedError
+
     def encode_stdin(self, prompt: str, *, web_research: bool) -> str:
         return prompt
 
@@ -448,10 +507,6 @@ class CliProvider:
         timeout_seconds: int,
         on_event: EventCallback,
     ) -> T:
-        async def status(visual: AgentVisualState, summary: str) -> None:
-            await on_event(ArenaEvent(timestamp_ms=0, event_type="agent_state", agent=self.agent_id,
-                                      visual_state=visual, summary=summary))
-
         try:
             command = self.locate()
             if not command:
@@ -477,10 +532,85 @@ class CliProvider:
                     text = (f"{prompt}\n\nYour previous answer did not match the required JSON schema:\n"
                             f"{str(e)[:2000]}\nAnswer again with only the corrected JSON.")
         except ProviderError as e:
-            await status(AgentVisualState.ERROR, str(e))
+            await self._status(on_event, AgentVisualState.ERROR, str(e))
             raise
-        await status(AgentVisualState.DONE, "done")
+        await self._status(on_event, AgentVisualState.DONE, "done")
         return value
+
+    async def _status(self, on_event: EventCallback, visual: AgentVisualState, summary: str) -> None:
+        await on_event(ArenaEvent(timestamp_ms=0, event_type="agent_state", agent=self.agent_id,
+                                  visual_state=visual, summary=summary))
+
+    async def invoke_workspace(
+        self,
+        *,
+        cwd: str,
+        prompt: str,
+        owned_globs: list[str],
+        max_turns: int,
+        timeout_seconds: int,
+        on_event: EventCallback,
+        effort: str = "high",
+        commands: Sequence[list[str]] = (),
+    ) -> WorkspaceTurnResult:
+        """See `AgentProvider`. `max_turns` binds only Claude; the other CLIs have no such flag."""
+        clock = time.monotonic
+        start = clock()
+        result = WorkspaceTurnResult(agent=self.agent_id, ok=False)
+        command = self.locate()
+        if not command:
+            why, fix = self._unavailable()
+            result.error_message = f"{why}. Fix: {fix}"
+            result.auth_error = True  # waiting would not help here either
+        text = prompt
+        for attempt in (1, 2) if command else ():
+            with tempfile.TemporaryDirectory(prefix="crucible-", ignore_cleanup_errors=True) as tmp:
+                files, turn = Path(tmp), self.turn_class(self.agent_id, Path(cwd))
+                args = self.build_workspace_command(files, cwd=cwd, commands=commands, max_turns=max_turns,
+                                                    effort=effort)
+                await self._work(command + args, text, turn, files, result, timeout_seconds,
+                                 start + timeout_seconds - clock(), on_event)
+            if not turn.refused or attempt == 2 or start + timeout_seconds - clock() < MIN_RETRY_SECONDS:
+                break
+            what = ", ".join(dict.fromkeys(turn.refused + turn.outside))
+            text = (f"{prompt}\n\nYour last attempt stopped early because this was refused: {what}.\n"
+                    "Only files inside the current folder can be changed. What you wrote there is still there: "
+                    "look at it, then finish the work without the refused step.")
+        result.duration_ms = max(1, int((clock() - start) * 1000))
+        if result.ok:
+            await self._status(on_event, AgentVisualState.DONE, "done")
+        else:
+            await self._status(on_event, AgentVisualState.ERROR, result.error_message)
+        return result
+
+    async def _work(self, command, prompt, turn, files, result, total, remaining, on_event) -> None:
+        """One run with write access; how it went goes into `result`."""
+        error, stderr = None, ""
+        try:
+            proc = await self._stream(turn, command, self.encode_stdin(prompt, web_research=False), turn.cwd,
+                                      remaining, on_event)
+        except StreamTimeout as e:
+            error, stderr = f"timed out after {total}s", e.stderr_tail
+        except SpawnError as e:
+            error = f"could not start: {e}"
+        else:
+            if turn.error or proc.returncode or not turn.ended:
+                stderr = proc.stderr_tail
+                error = (turn.complaint() or stderr.strip()[-600:]
+                         or f"stopped before it was finished (exit code {proc.returncode})")
+        for so_far, new in ((result.files_touched, turn.files_touched), (result.commands_run, turn.commands_run)):
+            so_far.extend(x for x in new if new is turn.commands_run or x not in so_far)
+        if error:
+            turn.refused = []  # a real failure; asking again would not help
+            result.rate_limited, result.auth_error, result.retry_at_ms = read_refusal(
+                f"{turn.complaint() or ''}\n{stderr}", time.time())
+        elif turn.refused:
+            error = f"stopped without finishing, because it was refused: {', '.join(dict.fromkeys(turn.refused))}"
+        else:
+            result.summary = str(turn.raw_answer(proc, files) or "").strip()
+        result.ok = not error
+        fix = f" Fix: {self.login}" if result.auth_error else ""
+        result.error_message = f"{self.binary}: {error}{fix}" if error else None
 
     def _failure(self, message: str) -> ProviderError:
         fix = f" Fix: {self.login}" if _AUTH_PROBLEM.search(message) else ""
@@ -491,39 +621,42 @@ class CliProvider:
             files, cwd = Path(tmp), Path(tmp) / "cwd"
             cwd.mkdir()  # empty, so the CLI finds no project files or instructions
             turn = self.turn_class(self.agent_id)
-
-            async def drain() -> None:
-                while turn.events:
-                    await on_event(turn.events.pop(0))
-
-            async def on_line(line: str) -> None:
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    return  # banners and warnings
-                if isinstance(obj, dict):
-                    with contextlib.suppress(Exception):  # a malformed event must never end a turn
-                        turn.feed(obj)
-                    await drain()
-
-            await drain()
             args = self.build_command(files, schema, web_research=web_research, effort=effort)
             try:
-                proc = await run_streaming(
-                    command + args, stdin=self.encode_stdin(prompt, web_research=web_research),
-                    env=child_env(), cwd=cwd, timeout=remaining, on_line=on_line,
-                )
+                proc = await self._stream(turn, command + args, self.encode_stdin(prompt, web_research=web_research),
+                                          cwd, remaining, on_event)
             except StreamTimeout as e:
                 said = [turn.complaint(), e.stderr_tail.strip()[-600:]]
                 raise self._failure(". ".join([f"timed out after {total}s", *filter(None, said)])) from e
             except SpawnError as e:
                 raise self._failure(f"could not start: {e}") from e
-            turn.flush()
-            await drain()
             try:
                 return turn.answer(proc, files)
             except ProviderError as e:
                 raise self._failure(str(e)) from None
+
+    async def _stream(self, turn, command, stdin, cwd, remaining, on_event) -> ProcessResult:
+        """Run the CLI and pass on what it does while it does it."""
+
+        async def drain() -> None:
+            while turn.events:
+                await on_event(turn.events.pop(0))
+
+        async def on_line(line: str) -> None:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                return  # banners and warnings
+            if isinstance(obj, dict):
+                with contextlib.suppress(Exception):  # a malformed event must never end a turn
+                    turn.feed(obj)
+                await drain()
+
+        await drain()
+        proc = await run_streaming(command, stdin=stdin, env=child_env(), cwd=cwd, timeout=remaining, on_line=on_line)
+        turn.flush()
+        await drain()
+        return proc
 
     async def health_check(self) -> ProviderHealth:
         command = self.locate()

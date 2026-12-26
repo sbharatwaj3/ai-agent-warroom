@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+from collections.abc import Sequence
 from pathlib import Path
 
 from crucible.contracts import AgentId, AgentVisualState
@@ -11,10 +13,18 @@ from .base import CliProvider, Turn
 from .catalog import model_label
 
 _WEB_TOOLS = {"WebSearch": ("search", "query"), "WebFetch": ("fetch", "url")}
+_WORK_TOOLS = {
+    "Edit": ("edit", "file_path"), "Write": ("edit", "file_path"), "Read": ("read", "file_path"),
+    "Glob": ("search", "pattern"), "Grep": ("search", "pattern"), "Bash": ("run", "command"),
+}
 
 
 class ClaudeTurn(Turn):
     writing_answer = False
+
+    def __init__(self, agent: AgentId, cwd: Path | None = None):
+        super().__init__(agent, cwd)
+        self.running: dict[str, tuple[str, str]] = {}  # tool calls without a result yet
 
     def feed(self, obj: dict) -> None:
         match obj.get("type"):
@@ -27,7 +37,17 @@ class ClaudeTurn(Turn):
                     if block.get("type") == "tool_use" and block.get("name") in _WEB_TOOLS:
                         kind, key = _WEB_TOOLS[block["name"]]
                         self.search(kind, block.get("input", {}).get(key, ""))
+                    elif block.get("type") == "tool_use" and block.get("name") in _WORK_TOOLS:
+                        kind, key = _WORK_TOOLS[block["name"]]
+                        self.running[block["id"]] = call = kind, str(block.get("input", {}).get(key, ""))
+                        if kind == "run":
+                            self.tool(*call)
+            case "user":
+                for block in obj.get("message", {}).get("content", []):
+                    if block.get("type") == "tool_result" and (call := self.running.pop(block["tool_use_id"], None)):
+                        self.tool(*call, not block.get("is_error"))
             case "result":
+                self.ended = True
                 # A failed run still says subtype "success"; only is_error tells the truth.
                 if obj.get("is_error"):
                     errors = "; ".join(map(str, obj.get("errors") or []))
@@ -78,4 +98,17 @@ class ClaudeProvider(CliProvider):
             "--permission-mode", "dontAsk", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
             "--model", self.model, "--effort", {"standard": "medium"}.get(effort, effort),
             "--json-schema", json.dumps(schema, separators=(",", ":")),
+        ]
+
+    def build_workspace_command(
+        self, files: Path, *, cwd: str, commands: Sequence[list[str]], max_turns: int, effort: str
+    ) -> list[str]:
+        # Its Bash eats backslashes, so the rule has to be what the prompt says too: forward slashes.
+        runs = [shlex.join(part.replace("\\", "/") for part in command) for command in commands]
+        return [
+            "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--permission-mode", "acceptEdits", "--tools", "Read,Edit,Write,Glob,Grep,Bash",
+            "--allowedTools", *(f"Bash({run}:*)" for run in [*runs, "git status", "git diff"]),
+            "--max-turns", str(max_turns), "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+            "--model", self.model, "--effort", {"standard": "medium"}.get(effort, effort),
         ]
