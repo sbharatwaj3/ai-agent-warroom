@@ -71,7 +71,7 @@ class Shot:
     passed: int
     failures: list[Failure]
     broken: str = ""  # why the files themselves are at fault; then the failures mean nothing
-    seconds: float = 0.0  # inside the tests, without starting the runner
+    seconds: float | None = None  # inside the tests, without starting the runner; if the runner tells
 
 
 @dataclass(frozen=True)
@@ -158,29 +158,33 @@ class GauntletEngine:
         proven: list[ProofFailure] = []
         tests = 0
         attack_file = path / file
-        if attack_file.is_file():
-            emit("gauntlet_attack", agent=agent, node_id=task.node_id, summary=f"The attack on {task.title} is running",
-                 payload={"phase": "running", "file": file, "title": _first_title(attack_file) or task.title})
-            found = await self._judge(path, profile, file)
-            if found.proof:
-                proven.append(found.proof)
-                with _aside(attack_file):
-                    suite = await self._settled(path, profile, notes)
-                tests = found.tests
-            else:
-                if found.note:
-                    notes.append(found.note)
-                    attack_file.unlink()
-                suite = await self._settled(path, profile, notes)
-                if suite[1] and attack_file.is_file():
+        try:
+            if attack_file.is_file():
+                emit("gauntlet_attack", agent=agent, node_id=task.node_id, summary=f"The attack on {task.title} is running",
+                     payload={"phase": "running", "file": file, "title": _first_title(attack_file) or task.title})
+                found = await self._judge(path, profile, file)
+                if found.proof:
+                    proven.append(found.proof)
                     with _aside(attack_file):
-                        alone = await self._settled(path, profile, notes)
-                    if not alone[1]:
-                        notes.append("The attack passes by itself and makes other tests fail, so it was thrown out.")
+                        suite = await self._settled(path, profile, notes)
+                    tests = found.tests
+                else:
+                    if found.note:
+                        notes.append(found.note)
                         attack_file.unlink()
-                        suite = alone
-        else:
-            suite = await self._settled(path, profile, notes)
+                    suite = await self._settled(path, profile, notes)
+                    if suite[1] and attack_file.is_file():
+                        with _aside(attack_file):
+                            alone = await self._settled(path, profile, notes)
+                        if not alone[1]:
+                            notes.append("The attack passes by itself and makes other tests fail, so it was thrown out.")
+                            attack_file.unlink()
+                            suite = alone
+            else:
+                suite = await self._settled(path, profile, notes)
+        except BaseException:  # stopped or failed before it was judged, so nobody may take it for a proof later
+            attack_file.unlink(missing_ok=True)
+            raise
         passed, failure = suite
         if failure:
             proven.append(failure)
@@ -217,7 +221,7 @@ class GauntletEngine:
                     for n, (agent, provider) in enumerate(contestants.items(), 1)]
         emit("duel_started", node_id=task.node_id, summary=f"{len(everyone)} models build {task.title} side by side",
              payload={"contestants": [c.agent.value for c in everyone]})
-        async with asyncio.TaskGroup() as group:
+        async with _side_by_side() as group:
             for c in everyone:
                 group.create_task(self._build(c, task, profile, directives, emit))
         for c in everyone:
@@ -417,7 +421,7 @@ class GauntletEngine:
                 suites[file] = (c.agent, (rival.path / file).read_bytes())
                 (rival.path / file).unlink()
 
-        async with asyncio.TaskGroup() as group:
+        async with _side_by_side() as group:
             for n, c in enumerate(standing):
                 group.create_task(write(c, standing[(n + 1) % len(standing)]))
         return dict(sorted(suites.items()))
@@ -454,7 +458,7 @@ class GauntletEngine:
                          "attacker": cell.attacker.value, "defender": cell.defender.value, "passed": cell.passed,
                          "tests_run": cell.tests_run, "tests_failed": failed, "excerpt": cell.failure_excerpt})
 
-        async with asyncio.TaskGroup() as group:
+        async with _side_by_side() as group:
             for c in standing:
                 group.create_task(defend(c))
         order = [c.agent for c in standing]
@@ -470,7 +474,7 @@ class GauntletEngine:
             times: list[float] = []
             while len(times) < TIMED_RUNS:
                 shot = await self._shoot(c.path, profile, files)
-                times.append(shot.seconds * 1000 or shot.ran.duration_ms)
+                times.append(shot.ran.duration_ms if shot.seconds is None else shot.seconds * 1000)
                 if shot.ran.duration_ms > LONG_RUN_MS:
                     break
         c.latency_ms = round(statistics.median(times), 2)
@@ -562,7 +566,9 @@ def _from_report(ran: Ran, cases: list[ET.Element], names: set[str], path: Path)
     """From pytest's own report. `names` are the attack files; without any, everything counts."""
     passed, failures, faults, seconds, seen = 0, [], [], 0.0, 0
     for case in cases:
-        if names and not any(name.rpartition(".")[0] in f"{case.get('file', '')} {case.get('classname', '')}" for name in names):
+        if names and not {name.rpartition(".")[0] for name in names} & set(
+            re.split(r"[\\/. ]", f"{case.get('file', '')} {case.get('classname', '')} {case.get('name', '')}")
+        ):
             continue
         seen += 1
         seconds += float(case.get("time") or 0)
@@ -661,6 +667,16 @@ def _excerpt(proof: ProofFailure) -> str:
     return _clip("\n".join(errors) or proof.stdout_tail.strip()[-EXCERPT:] or proof.stderr_tail.strip()[-EXCERPT:], EXCERPT)
 
 
+@contextlib.asynccontextmanager
+async def _side_by_side():
+    """A task group whose first error comes out as itself, so that callers can catch a WorkshopError."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            yield group
+    except BaseExceptionGroup as errors:
+        raise errors.exceptions[0] from errors
+
+
 # --- who wins --------------------------------------------------------------------------------
 
 
@@ -681,5 +697,7 @@ def _why(ranked: list[Contestant], rates: dict[str, float]) -> str:
         return f"{name}'s version held against {held}; the next best, {AGENT_NAMES[second.agent]}'s, against {next_share:.0%}."
     if winner.lint_clean and not second.lint_clean:
         return f"{name}'s version held as well as {AGENT_NAMES[second.agent]}'s, and its code is cleaner."
+    if winner.latency_ms == second.latency_ms:
+        return f"{name}'s and {AGENT_NAMES[second.agent]}'s versions held equally well and are equally fast; the first was taken."
     return (f"{name}'s version held as well as {AGENT_NAMES[second.agent]}'s and was faster: "
             f"{winner.latency_ms:.0f} ms against {second.latency_ms:.0f} ms.")

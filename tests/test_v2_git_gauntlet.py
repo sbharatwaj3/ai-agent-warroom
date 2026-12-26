@@ -102,67 +102,422 @@ def new(root: Path, **changes) -> WorktreeManager:
     return keep(root, is_existing_repo=False, integration_branch="main", **changes)
 
 
-# --- running things --------------------------------------------------------------------------
+# --- stand-ins ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("output", "counts"), [
-    ("..F\n=== short test summary info ===\nFAILED a.py::t\n1 failed, 2 passed in 0.12s", (2, 1)),
-    ("\x1b[32m=== \x1b[1m12 passed\x1b[0m, 1 skipped, 2 xfailed in 62.10s (0:01:02) ===\x1b[0m", (12, 0)),
-    ("ERROR tests/x.py\n!!! Interrupted: 1 error during collection !!!\n1 error in 0.10s", (0, 1)),
-    ("no tests ran in 0.01s", (0, 0)),
-    ("the user says 5 passed in the text", (0, 0)),
-    ("ℹ tests 3\nℹ pass 2\nℹ fail 1", (2, 1)),
-    ("# tests 3\n# pass 3\n# fail 0", (3, 0)),
-    ("test result: ok. 3 passed; 0 failed; 0 ignored\ntest result: FAILED. 1 passed; 2 failed; 0 ignored", (4, 2)),
-    ("--- PASS: TestA (0.00s)\n    --- PASS: TestA/sub (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL", (1, 1)),
-    ("ok  \texample.com/a\t0.2s\nok  \texample.com/b\t(cached)", (2, 0)),
-    ("Tests:       1 failed, 2 skipped, 7 passed, 10 total", (7, 1)),
-    ("      Tests  1 failed | 4 passed (5)", (4, 1)),
-    ("  5 passing (20ms)\n  2 failing", (5, 2)),
-    ("Ran 6 tests in 0.01s\n\nFAILED (failures=1, errors=2)", (3, 3)),
-    ("Ran 6 tests in 0.01s\n\nOK", (6, 0)),
-])
-def test_counts_what_each_runner_prints(output, counts):
-    assert count_tests(output) == counts
+# Starting the real pytest takes over a second on Windows. This does for the tests that are not about its reports.
+STAND_IN = '''
+import importlib.util, pathlib, sys, time, traceback
+from xml.sax.saxutils import quoteattr
+sys.path.insert(0, ".")
+report = next(a.partition("=")[2] for a in sys.argv if a.startswith("--junitxml="))
+cases, code = [], 0
+for file in [a for a in sys.argv[1:] if a.endswith(".py")] or sorted(pathlib.Path("tests").glob("test_*.py")):
+    def case(name, inside="", start=time.perf_counter()):
+        cases.append(f'<testcase file={quoteattr(str(file))} name="{name}" time="{time.perf_counter() - start}">{inside}</testcase>')
+    try:
+        spec = importlib.util.spec_from_file_location(pathlib.Path(file).stem, file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as e:
+        case("x", '<error message="collection failure">E   SyntaxError</error>')
+        code = 2
+        continue
+    for name, test in list(vars(module).items()):
+        if not name.startswith("test"):
+            continue
+        start = time.perf_counter()
+        try:
+            test()
+            case(name, start=start)
+        except Exception as e:
+            line = traceback.extract_tb(e.__traceback__)[-1].line
+            print("E  ", line)
+            case(name, f"<failure message={quoteattr(line)}></failure>", start)
+            code = code or 1
+pathlib.Path(report).write_text("<all>" + "".join(cases) + "</all>", "utf-8")
+sys.exit(code)
+'''
 
 
-async def test_a_command_gives_back_its_exit_code_and_words(tmp_path):
-    code = "import sys, os; print('hi'); print('oops', file=sys.stderr); print(os.getcwd()); sys.exit(3)"
-    ran = await run_command([sys.executable, "-c", code], tmp_path, 30)
-    assert ran.exit_code == 3 and ran.stdout.startswith("hi\n") and "oops" in ran.stderr
-    assert Path(ran.stdout.splitlines()[1]).samefile(tmp_path) and ran.duration_ms > 0
+@pytest.fixture(scope="session")
+def quick(tmp_path_factory) -> list[str]:
+    script = tmp_path_factory.mktemp("runner") / "pytest.py"
+    script.write_text(STAND_IN, "utf-8")
+    return [sys.executable, str(script)]
 
 
-async def test_a_command_that_hangs_is_stopped_and_says_so(tmp_path):
-    ran = await run_command([sys.executable, "-uc", "print('started'); import time; time.sleep(60)"], tmp_path, 1.5)
-    assert ran.exit_code == 124 and "started" in ran.stdout and "did not finish" in ran.stderr
+class Folder:
+    """Stands in for the keeper where git is not the point."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    async def snapshot(self, path):
+        return {p.relative_to(path).as_posix(): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+
+    async def put_back(self, path, before, keep=()):
+        now = await self.snapshot(path)
+        wrong = [f for f in {*now, *before} if f not in keep and now.get(f) != before.get(f)]
+        for file in wrong:
+            if file in before:
+                (path / file).write_bytes(before[file])
+            else:
+                (path / file).unlink()
+        return sorted(wrong)
+
+    async def name_of(self, path):
+        return path.name
+
+    async def changed(self, name):
+        return ["calc.py"]
 
 
-async def test_a_missing_program_is_said_plainly(tmp_path):
-    with pytest.raises(WorkshopError, match="no-such-program"):
-        await run_command(["no-such-program", "x"], tmp_path, 5)
-    with pytest.raises(WorkshopError, match=r"\.venv/bin/nothing"):
-        await run_command([".venv/bin/nothing"], tmp_path, 5)
+class Model:
+    """A provider whose turns are functions: they write into `cwd` and say how it went."""
+
+    def __init__(self, agent: AgentId, **turns):
+        self.agent_id, self.turns, self.seen = agent, turns, []
+
+    async def invoke_workspace(self, *, cwd, prompt, owned_globs, max_turns, timeout_seconds, on_event, effort="high",
+                               commands=()):
+        kind, node, _ = find_work(prompt)
+        self.seen.append({"kind": kind, "cwd": Path(cwd), "prompt": prompt, "commands": commands, "globs": owned_globs})
+        await on_event(ArenaEvent(timestamp_ms=0, event_type="node_tool_activity", agent=self.agent_id,
+                                  payload={"kind": "edit", "target": "x", "ok": True}))
+        answer = self.turns[kind](Path(cwd), find_files(prompt))
+        fields = answer if isinstance(answer, dict) else {"summary": answer or ""}
+        return WorkspaceTurnResult(**{"agent": self.agent_id, "ok": True, **fields})
 
 
-def test_tests_never_see_a_secret(monkeypatch):
-    secrets = ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "OPENAI_APIKEY"]
-    for name in secrets:
-        monkeypatch.setenv(name, "x")
-    monkeypatch.setenv("DATABASE_URL", "postgres://me:hunter2@db/x")
-    monkeypatch.setenv("CLAUDECODE", "1")
-    monkeypatch.setenv("ORDINARY", "fine")
-    env = clean_env()
-    assert not {*secrets, "DATABASE_URL", "CLAUDECODE"} & set(env)
-    assert env["ORDINARY"] == "fine" and any(name.upper() == "PATH" for name in env)
+class Events(list):
+    def __call__(self, event_type, **fields):
+        self.append(ArenaEvent(timestamp_ms=0, event_type=event_type, **fields))
+
+    def of(self, kind):
+        return [e for e in self if e.event_type == kind]
 
 
-def test_the_worktrees_own_python_is_found(tmp_path):
-    python = tmp_path / ".venv" / "Scripts" / "python.exe"
-    python.parent.mkdir(parents=True)
-    python.write_bytes(b"")
-    profile = RepoProfile(root_path=".", test_command=[".venv/Scripts/python.exe", "-m", "pytest"])
-    assert relative_command(profile, tmp_path) == [str(python), "-m", "pytest"]
+TASK = WorktreeTask(
+    node_id="calc-core", title="Calculator", blurb="Adds two numbers.", instructions="Write add(a, b) in calc.py.",
+    acceptance_checks=["add(-1, 1) is 0"], owned_globs=["calc.py"], assigned_builder=AgentId.CLAUDE,
+)
+RULE = UserDirective(id=1, text="Whole numbers only", injected_at_round=RoundKind.SYNTHESIS, timestamp_ms=0)
+HIT = '''def test_adding_a_negative_number_works():
+    """add(-1, 1) is 0. It answers something else."""
+    from calc import add
+    assert add(-1, 1) == 0
+'''
+
+
+def attack_with(text: str | None, summary: str = "", **others):
+    def turn(cwd, files):
+        if text is not None:
+            write(cwd, {files[0]: text})
+        write(cwd, others.get("also", {}))
+        return summary
+    return turn
+
+
+def workbench(tmp_path: Path, calc: str = "def add(a, b):\n    return abs(a) + b\n") -> Path:
+    path = tmp_path / "part"
+    write(path, {**CALC, "calc.py": calc})
+    return path
+
+
+def engine(keeper, **changes) -> GauntletEngine:
+    def build_prompt(task, directives):
+        return f"{work_marker('build', task.node_id)}\n{files_marker(task.owned_globs)}\n{task.instructions}"
+    return GauntletEngine(keeper, build_prompt, **changes)
+
+
+async def review(path: Path, turn, events=None, **changes):
+    model = Model(AgentId.GPT, attack=turn)
+    profile = profile_for(path, **{k: v for k, v in changes.items() if k in ("test_command", "attack_glob")})
+    options = {k: v for k, v in changes.items() if k in ("test_timeout",)}
+    verdict, result = await engine(Folder(path), **options).attack(
+        TASK, path, profile, model, attempt=changes.get("attempt", 1), directives=[RULE],
+        emit=Events() if events is None else events)
+    return verdict, result, model
+
+
+# --- duels -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _timed_once(monkeypatch):
+    monkeypatch.setattr(gauntlet, "TIMED_RUNS", 1)
+
+
+def builds(calc: str, **more):
+    return lambda cwd, files: write(cwd, {"calc.py": calc, **more})
+
+
+@pytest.mark.usefixtures("_timed_once")
+async def test_a_duel(tmp_path, quick):
+    root = make_repo(tmp_path / "r")
+    keeper = await manager(root, test_command=quick)
+    right = "def add(a, b):\n    return b + a\n"
+    slow = "import time\n\n\ndef add(a, b):\n    time.sleep(0.15)\n    return a + b\n"
+    wrong = "def add(a, b):\n    return abs(a) + b\n"
+    good = HIT.replace("-1, 1) == 0", "2, 3) == 5")
+    models = {
+        AgentId.CLAUDE: Model(AgentId.CLAUDE, build=builds(wrong), duel_attack=attack_with(good)),
+        AgentId.GEMINI: Model(AgentId.GEMINI, build=builds(slow), duel_attack=attack_with(HIT, also={"calc.py": "x"})),
+        AgentId.GPT: Model(AgentId.GPT, build=builds(right, **{"stray.txt": "x"}), duel_attack=attack_with("def (")),
+    }
+    events, turns = Events(), []
+    outcome = await engine(keeper, note=turns.append).duel(TASK, keeper.profile, models, directives=[RULE], emit=events)
+
+    assert outcome.winner == AgentId.GPT and outcome.contestants == list(models) and not outcome.open_failures
+    assert outcome.winning_branch == "crucible/run-1/duel-calc-core-3"
+    winner = Path(outcome.winning_worktree)
+    assert winner == root / ".crucible_wt/duel-calc-core-3"
+    assert not (winner / "stray.txt").exists() and (winner / "calc.py").read_text("utf-8") == right
+    assert sorted(p.name for p in (winner / "tests").glob("*gauntlet*")) == [
+        "test_gauntlet_calc_core_d1.py", "test_gauntlet_calc_core_d2.py"]  # what it withstood stays
+    assert git(root, "show", f"{outcome.winning_branch}:calc.py") == right.strip()
+
+    cells = {(c.attacker, c.defender): c for c in outcome.matrix}
+    assert len(cells) == 9 and [k for k, c in cells.items() if not c.passed] == [(AgentId.GEMINI, AgentId.CLAUDE)]
+    assert "add(-1, 1) == 0" in cells[AgentId.GEMINI, AgentId.CLAUDE].failure_excerpt
+    assert cells[AgentId.GPT, AgentId.CLAUDE].tests_run == 0  # its file does not even load
+    assert outcome.pass_rates["claude"] < outcome.pass_rates["gemini"] == outcome.pass_rates["gpt"] == 1
+    assert outcome.median_latency_ms["gpt"] < outcome.median_latency_ms["gemini"]
+    assert "GPT" in outcome.decided_by and "faster" in outcome.decided_by
+
+    archive = root / ".crucible_duels/calc-core"
+    assert outcome.archive_dir == str(archive) and sorted(p.name for p in archive.iterdir()) == ["claude.patch", "gemini.patch"]
+    assert "abs(a)" in (archive / "claude.patch").read_text("utf-8")
+    assert "gauntlet" not in (archive / "claude.patch").read_text("utf-8")
+    assert [p.name for p in (root / ".crucible_wt").iterdir() if p.name.startswith("duel")] == [winner.name]
+    assert git(root, "status", "--porcelain") == ""
+
+    for agent, model in models.items():
+        build, attack = model.seen
+        assert build["cwd"].name == f"duel-calc-core-{list(models).index(agent) + 1}" and attack["cwd"] != build["cwd"]
+        assert not re.search(r"claude|gemini|gpt", attack["prompt"], re.I)
+    assert len(turns) == 6
+    assert events[0].event_type == "duel_started" and events[0].payload == {"contestants": ["claude", "gemini", "gpt"]}
+    assert len(events.of("duel_cell_result")) == 9 and events[-1].event_type == "duel_winner"
+    assert events[-1].agent == AgentId.GPT and events[-1].payload.keys() == {
+        "winner", "pass_rates", "latency_ms", "decided_by", "archive_dir"}
+    assert all(e.node_id == "calc-core" for e in events)
+
+
+@pytest.mark.usefixtures("_timed_once")
+async def test_a_duel_with_one_left_standing(tmp_path, quick):
+    keeper = await manager(make_repo(tmp_path / "r"), test_command=quick)
+    models = {
+        AgentId.CLAUDE: Model(AgentId.CLAUDE, build=lambda cwd, files: {"ok": False, "rate_limited": True}),
+        AgentId.GPT: Model(AgentId.GPT, build=builds("def add(a, b):\n    return abs(a) + b\n"), duel_attack=attack_with(HIT)),
+    }
+    outcome = await engine(keeper).duel(TASK, keeper.profile, models, directives=[], emit=Events())
+    assert outcome.winner == AgentId.GPT and "Only" in outcome.decided_by
+    assert [p.reproducer_file for p in outcome.open_failures] == ["tests/test_gauntlet_calc_core_d2.py"]
+    assert outcome.pass_rates == {"claude": 0.0, "gpt": 0.0}
+
+    models = {AgentId.CLAUDE: models[AgentId.CLAUDE], AgentId.GPT: Model(AgentId.GPT, build=builds("def add(:\n"))}
+    with pytest.raises(WorkshopError, match="Claude.*GPT"):
+        await engine(keeper).duel(TASK, keeper.profile, models, directives=[], emit=Events())
+
+
+# --- the gauntlet ----------------------------------------------------------------------------
+
+
+async def test_a_failing_test_is_proof(tmp_path):
+    path, events = workbench(tmp_path), Events()
+    verdict, result, model = await review(path, attack_with(HIT, "Negative numbers are added wrongly."), events)
+    file = "tests/test_gauntlet_calc_core_1.py"
+    assert result.ok and not verdict.passed and verdict.reviewed and verdict.attack_files == [file]
+    (proof,) = verdict.proven_failures
+    assert proof.reproducer_file == file and proof.exit_code == 1 and proof.tests_failed == 1
+    assert proof.test_command == [*PYTEST, file]
+    assert "adding a negative number works" in proof.root_cause_summary and "assert 2 == 0" in proof.root_cause_summary
+    assert "assert 2 == 0" in proof.stdout_tail and str(path) not in proof.stdout_tail
+    assert (path / file).read_text("utf-8") == HIT  # it goes back to the builder with it
+    assert (verdict.builder, verdict.reviewer, verdict.attempt) == (AgentId.CLAUDE, AgentId.GPT, 1)
+
+    assert [e.payload["phase"] for e in events.of("gauntlet_attack")] == ["writing", "running"]
+    (told,) = events.of("gauntlet_verdict")
+    assert told.payload["proven"][0].keys() == {"title", "file", "excerpt"}
+    assert told.payload.keys() == {"passed", "attempt", "tests_run", "tests_failed", "reviewed", "summary", "proven", "unproven"}
+    assert told.payload["tests_failed"] == 1 and events.of("node_tool_activity")
+    assert all(e.node_id == "calc-core" and e.agent == AgentId.GPT for e in events)
+
+    (seen,) = model.seen
+    assert seen["globs"] == [file] and seen["cwd"] == path and list(seen["commands"]) == [PYTEST]
+
+
+async def test_grumbling_is_not_proof(tmp_path, quick):
+    verdict, *_ = await review(workbench(tmp_path), attack_with(None, "The code is ugly and surely wrong."), test_command=quick)
+    assert verdict.passed and verdict.proven_failures == [] and verdict.attack_files == []
+    assert verdict.ignored_unproven_notes == ["The code is ugly and surely wrong."] and verdict.tests_run == 1
+
+
+async def test_what_the_reviewer_could_not_show_is_written_down(tmp_path, quick):
+    good = HIT.replace("-1, 1) == 0", "1, 1) == 2")
+    said = "NOTHING FOUND\nUNPROVEN: Very large numbers may be slow.\n- UNPROVEN: Names are odd."
+    verdict, *_ = await review(workbench(tmp_path), attack_with(good, said), test_command=quick)
+    assert verdict.passed and verdict.attack_files == ["tests/test_gauntlet_calc_core_1.py"] and verdict.tests_run == 2
+    assert verdict.ignored_unproven_notes == ["Very large numbers may be slow.", "Names are odd."]
+    verdict, *_ = await review(workbench(tmp_path / "b"), attack_with(good, "NOTHING FOUND"), test_command=quick)
+    assert verdict.ignored_unproven_notes == []
+
+
+FLAKY = '''from pathlib import Path
+def test_x():
+    mark = Path(__file__).parent.parent.parent / "seen"
+    first = not mark.exists()
+    mark.write_text("x")
+    assert not first
+'''
+BROKEN = {
+    "syntax": "def test_x(:\n",
+    "needs_a_package": "import not_installed_anywhere\ndef test_x(): assert False\n",
+    "imports_too_early": "from calc import not_promised\ndef test_x(): assert False\n",
+    "typo": "def test_x():\n    assert ad(1, 1) == 3\n",
+    "needs_a_package_inside": "def test_x():\n    import not_installed_anywhere\n",
+    "fixture_fails": "import pytest\n@pytest.fixture\ndef broken(): raise ValueError\ndef test_x(broken): pass\n",
+    "no_such_fixture": "def test_x(no_such_fixture): pass\n",
+    "expected_failure": "import pytest\n@pytest.mark.xfail(strict=True)\ndef test_x(): pass\n",
+    "empty": "x = 1\n",
+    "one_good_one_typo": HIT + "\n\ndef test_y():\n    assert nonsense\n",
+}
+
+
+async def test_what_is_wrong_with_the_attack_is_not_wrong_with_the_part(tmp_path):
+    """The real pytest's report on all of them at once, read as if each had been alone."""
+    path = workbench(tmp_path)
+    good = {"finds_it": HIT, "missing_name": "def test_x():\n    from calc import promised\n"}
+    write(path, {f"tests/test_{name}.py": text for name, text in {**BROKEN, **good}.items()})
+    report = tmp_path / "report.xml"
+    ran = await run_command([*PYTEST, "--continue-on-collection-errors", "--tb=short", "-o", "junit_family=xunit1",
+                             f"--junitxml={report}"], path, 60)
+    shots = {name: gauntlet._from_report(ran, gauntlet._read_report(report), {f"test_{name}.py"}, path)
+             for name in [*BROKEN, *good]}
+    assert ran.exit_code == 1 and [n for n, s in shots.items() if not s.broken] == list(good)
+    assert all(len(shots[n].failures) == 1 for n in good)
+
+
+@pytest.mark.parametrize("text", [BROKEN["syntax"], FLAKY, "import os\nos._exit(1)\n",
+                                  "import time\ndef test_x(): time.sleep(60)\n"], ids=["syntax", "flaky", "exits", "hangs"])
+async def test_a_broken_attack_never_counts_and_does_not_stay(tmp_path, quick, text):
+    path = workbench(tmp_path)
+    verdict, result, _ = await review(path, attack_with(text, "It is broken!"), test_timeout=1.5, test_command=quick)
+    assert result.ok and verdict.passed and verdict.proven_failures == [] and verdict.attack_files == []
+    assert verdict.ignored_unproven_notes and not list((path / "tests").glob("test_gauntlet*"))
+
+
+async def test_a_reviewer_that_edits_the_code_has_its_edits_put_back(tmp_path, quick):
+    path, events = workbench(tmp_path, CALC["calc.py"]), Events()
+    also = {"calc.py": "def add(a, b):\n    return 99\n", "tests/helper.py": "x = 1\n"}
+    verdict, *_ = await review(path, attack_with(HIT, "", also=also), events, test_command=quick)
+    assert (path / "calc.py").read_text("utf-8") == CALC["calc.py"] and not (path / "tests/helper.py").exists()
+    assert verdict.passed and any("calc.py" in note for note in verdict.ignored_unproven_notes)
+    (told,) = events.of("scope_violation")
+    assert told.payload == {"files": ["calc.py", "tests/helper.py"]} and told.agent == AgentId.GPT
+    assert verdict.scope_violation_files == []  # that field is about the builder
+
+
+async def test_a_reviewer_that_ran_out_says_nothing_about_the_part(tmp_path):
+    path, events = workbench(tmp_path), Events()
+
+    def turn(cwd, files):
+        write(cwd, {files[0]: HIT, "calc.py": "half"})
+        return {"ok": False, "rate_limited": True}
+
+    verdict, result, _ = await review(path, turn, events)
+    assert result.rate_limited and not verdict.reviewed and not verdict.proven_failures
+    assert sorted(p.name for p in path.rglob("*.py")) == ["calc.py", "conftest.py", "test_calc.py"]
+    assert "abs" in (path / "calc.py").read_text("utf-8") and not events.of("gauntlet_verdict")
+
+
+async def test_a_cancelled_review_cleans_up(tmp_path):
+    path = workbench(tmp_path)
+
+    def turn(cwd, files):
+        write(cwd, {files[0]: HIT, "calc.py": "half"})
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await review(path, turn)
+    assert "abs" in (path / "calc.py").read_text("utf-8") and len(list(path.rglob("*.py"))) == 3
+
+
+async def test_the_projects_own_tests_count_too(tmp_path, quick):
+    path = workbench(tmp_path, "def add(a, b):\n    return 0\n")
+    good = "def test_x():\n    from calc import add\n    assert add(0, 0) == 0\n"
+    verdict, *_ = await review(path, attack_with(good), test_command=quick)
+    assert not verdict.passed and [p.reproducer_file for p in verdict.proven_failures] == [""]
+    assert "add" in verdict.proven_failures[0].root_cause_summary
+
+
+async def test_an_attack_that_only_upsets_other_tests_is_thrown_out(tmp_path, quick):
+    path = workbench(tmp_path, CALC["calc.py"])
+    write(path, {"tests/test_z.py": "def test_z():\n    import calc\n    assert calc.add(1, 1) == 2\n"})
+    spoils = "def test_x():\n    import calc\n    calc.add = lambda a, b: 7\n"
+    verdict, *_ = await review(path, attack_with(spoils), attack_glob="tests/test_a_*.py", test_command=quick)
+    assert verdict.passed and verdict.attack_files == [] and "other tests" in verdict.ignored_unproven_notes[0]
+
+
+async def test_later_attacks_know_the_earlier_ones_and_never_overwrite(tmp_path, quick):
+    path = workbench(tmp_path, CALC["calc.py"])
+    write(path, {"tests/test_gauntlet_calc_core_1.py": HIT, "tests/test_gauntlet_calc_core_2.py": "# the user's\n",
+                 "tests/test_gauntlet_calc_1.py": "# another part's\n"})
+    verdict, _, model = await review(path, attack_with(HIT), attempt=2, test_command=quick)
+    assert (path / "tests/test_gauntlet_calc_core_2.py").read_text("utf-8") == "# the user's\n"
+    assert find_files(model.seen[0]["prompt"]) == ["tests/test_gauntlet_calc_core_2b.py"]
+    assert "> - tests/test_gauntlet_calc_core_1.py" in model.seen[0]["prompt"]
+    assert verdict.passed and verdict.attack_files == [f"tests/test_gauntlet_calc_core_{n}.py" for n in ("1", "2", "2b")]
+
+
+async def test_nobody_reviews_their_own_part(tmp_path):
+    path = workbench(tmp_path)
+    with pytest.raises(WorkshopError, match="own"):
+        await engine(Folder(path)).attack(TASK, path, profile_for(path), Model(AgentId.CLAUDE), attempt=1, directives=[],
+                                          emit=Events())
+
+
+async def test_own_tests(tmp_path):
+    bad, none = workbench(tmp_path / "b", "def add(:\n"), tmp_path / "c"
+    none.mkdir()
+    checker = engine(Folder(tmp_path))
+    passed, failure = await checker.own_tests(bad, profile_for(bad))
+    assert passed == 0 and failure.exit_code == 2 and failure.reproducer_file == "" and failure.tests_failed == 1
+    assert "SyntaxError" in failure.root_cause_summary
+    assert await checker.own_tests(none, profile_for(none)) == (0, None)  # a project without tests has no broken ones
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+async def test_a_node_project_is_judged_the_same_way(tmp_path):
+    path = tmp_path / "part"
+    write(path, {"package.json": '{"type": "module"}', "calc.js": "export const add = (a, b) => Math.abs(a) + b;\n",
+                 "tests/calc.test.js": "import test from 'node:test';\ntest('fine', () => {});\n"})
+    node = {"test_command": ["node", "--test"], "attack_glob": "tests/gauntlet_*.test.js"}
+    head = "import test from 'node:test';\nimport assert from 'node:assert';\n"
+    body = "test('adds negatives', async () => {{ const c = await import('../calc.js'); assert.equal({}(-1, 1), 0); }});\n"
+    for wrong in (head + "test('x', () => {", "import 'nowhere-to-be-found';\n", head + body.format("add")):
+        verdict, *_ = await review(path, attack_with(wrong), **node)
+        assert verdict.passed and verdict.attack_files == []
+    verdict, *_ = await review(path, attack_with(head + body.format("c.add")), **node)
+    (proof,) = verdict.proven_failures
+    assert proof.reproducer_file == "tests/gauntlet_calc_core_1.test.js" and "adds negatives" in proof.root_cause_summary
+
+
+def test_the_attack_prompt():
+    file = "tests/test_gauntlet_calc_core_1.py"
+    for duel in (False, True):
+        text = attack_prompt(TASK, file=file, command=[".venv/Scripts/python.exe", "-m", "pytest", file], attempt=2,
+                             directives=[RULE], built=["calc.py"], duel=duel)
+        assert text.splitlines()[:2] == [work_marker("duel_attack" if duel else "attack", "calc-core", 2),
+                                         files_marker([file])]
+        assert find_work(text) == ("duel_attack" if duel else "attack", "calc-core", 2) and find_files(text) == [file]
+        for words in ("> Write add(a, b) in calc.py.", "> - add(-1, 1) is 0", "> - Whole numbers only", "> - calc.py",
+                      f"python.exe -m pytest {file}"):
+            assert words in text
+        assert not re.search(r"claude|gemini|gpt|codex|\bagy\b", text, re.I)
+        assert "{" not in text
 
 
 # --- git: the user's repository stays as it is -----------------------------------------------
@@ -186,14 +541,11 @@ def everything(root: Path) -> dict:
 
 async def test_a_dirty_checkout_is_left_exactly_as_it_was(tmp_path):
     root = make_repo(tmp_path / "my repo", {**CALC, "notes.txt": "one\n", "gone.txt": "x\n", "win.txt": "a\n"})
-    git(root, "config", "core.autocrlf", "true")
-    git(root, "config", "commit.gpgsign", "true")
-    git(root, "config", "gpg.program", "no-such-gpg")
-    git(root, "config", "merge.autoStash", "true")
-    git(root, "config", "branch.autoSetupMerge", "always")
-    git(root, "config", "hook.nosy.command", "touch config-hook-ran")
-    for event in ("pre-commit", "post-checkout", "post-merge", "reference-transaction"):
-        git(root, "config", "--add", "hook.nosy.event", event)
+    with (root / ".git" / "config").open("a") as config:
+        config.write("""[core]\n\tautocrlf = true\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = no-such-gpg
+[merge]\n\tautoStash = true\n[branch]\n\tautoSetupMerge = always
+[hook "nosy"]\n\tcommand = touch config-hook-ran\n\tevent = pre-commit\n\tevent = post-checkout
+\tevent = post-merge\n\tevent = reference-transaction\n""")
     write(root, {"notes.txt": "stashed\n"})
     git(root, "-c", "hook.nosy.enabled=false", "stash")
     write(root, {"notes.txt": "staged\n", "new.txt": "staged and new\n"})
@@ -367,18 +719,13 @@ ODD_NAMES = ["", "..", "../x", "a/b", "a\\b", "/x", "C:x", "nul", "-x", "A B", "
 ESCAPES = ["../calc.py", "/x", "C:/x", "a/../../calc.py", ".git", "x/.git/y", "..\\calc.py", ""]
 
 
-async def test_odd_part_names_are_refused(tmp_path):
+async def test_odd_names_and_paths_out_of_the_worktree_are_refused(tmp_path):
     root = make_repo(tmp_path / "r")
     keeper = await manager(root)
     for name in ODD_NAMES:
         for action in (keeper.open, keeper.close, keeper.changed):
             with pytest.raises(WorkshopError, match="cannot be the name"):
                 await action(name)
-
-
-async def test_nothing_outside_the_worktree_is_ever_put_back(tmp_path):
-    root = make_repo(tmp_path / "r")
-    keeper = await manager(root)
     await keeper.open("part")
     for file in ESCAPES:
         with pytest.raises(WorkshopError, match="not a file of this project"):
@@ -588,7 +935,7 @@ async def test_a_cancelled_merge_leaves_nothing_behind(tmp_path):
 # --- git: setting up -------------------------------------------------------------------------
 
 
-async def test_setting_up_happens_once_and_is_nobodys_change(tmp_path):
+async def test_setting_up_happens_once_is_nobodys_change_and_is_tried_again_after_a_failure(tmp_path):
     root = make_repo(tmp_path / "r", {**CALC, "locked.txt": "1\n"})
     code = ("from pathlib import Path; p = Path('setup.lock'); "
             "p.write_text(p.read_text() + 'x' if p.exists() else 'x'); Path('locked.txt').write_text('2')")
@@ -600,421 +947,71 @@ async def test_setting_up_happens_once_and_is_nobodys_change(tmp_path):
     write(path, {"setup.lock": "changed by the builder"})
     assert await keeper.changed("part") == ["setup.lock"]
 
-
-async def test_a_failed_setup_is_said_and_tried_again(tmp_path):
-    root = make_repo(tmp_path / "r")
-    keeper = await manager(root)
     keeper.profile.setup_command = [sys.executable, "-c", "import sys; sys.exit('no network')"]
     with pytest.raises(WorkshopError, match="no network"):
-        await keeper.open("part")
+        await keeper.open("other")
     keeper.profile.setup_command = [sys.executable, "-c", ""]
-    assert (await keeper.open("part")).is_dir()
-
-
-# --- the gauntlet ----------------------------------------------------------------------------
-
-
-# Starting the real pytest takes over a second on Windows. This does for the tests that are not about its reports.
-STAND_IN = '''
-import importlib.util, pathlib, sys, time, traceback
-from xml.sax.saxutils import quoteattr
-sys.path.insert(0, ".")
-report = next(a.partition("=")[2] for a in sys.argv if a.startswith("--junitxml="))
-cases, code = [], 0
-for file in [a for a in sys.argv[1:] if a.endswith(".py")] or sorted(pathlib.Path("tests").glob("test_*.py")):
-    def case(name, inside="", start=time.perf_counter()):
-        cases.append(f'<testcase file={quoteattr(str(file))} name="{name}" time="{time.perf_counter() - start}">{inside}</testcase>')
-    try:
-        spec = importlib.util.spec_from_file_location(pathlib.Path(file).stem, file)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    except Exception as e:
-        case("x", '<error message="collection failure">E   SyntaxError</error>')
-        code = 2
-        continue
-    for name, test in list(vars(module).items()):
-        if not name.startswith("test"):
-            continue
-        start = time.perf_counter()
-        try:
-            test()
-            case(name, start=start)
-        except Exception as e:
-            line = traceback.extract_tb(e.__traceback__)[-1].line
-            print("E  ", line)
-            case(name, f"<failure message={quoteattr(line)}></failure>", start)
-            code = code or 1
-pathlib.Path(report).write_text("<all>" + "".join(cases) + "</all>", "utf-8")
-sys.exit(code)
-'''
-
-
-@pytest.fixture(scope="session")
-def quick(tmp_path_factory) -> list[str]:
-    script = tmp_path_factory.mktemp("runner") / "pytest.py"
-    script.write_text(STAND_IN, "utf-8")
-    return [sys.executable, str(script)]
-
-
-class Folder:
-    """Stands in for the keeper where git is not the point."""
-
-    def __init__(self, root: Path):
-        self.root = root
-
-    async def snapshot(self, path):
-        return {p.relative_to(path).as_posix(): p.read_bytes() for p in path.rglob("*") if p.is_file()}
-
-    async def put_back(self, path, before, keep=()):
-        now = await self.snapshot(path)
-        wrong = [f for f in {*now, *before} if f not in keep and now.get(f) != before.get(f)]
-        for file in wrong:
-            if file in before:
-                (path / file).write_bytes(before[file])
-            else:
-                (path / file).unlink()
-        return sorted(wrong)
-
-    async def name_of(self, path):
-        return path.name
-
-    async def changed(self, name):
-        return ["calc.py"]
-
-
-class Model:
-    """A provider whose turns are functions: they write into `cwd` and say how it went."""
-
-    def __init__(self, agent: AgentId, **turns):
-        self.agent_id, self.turns, self.seen = agent, turns, []
-
-    async def invoke_workspace(self, *, cwd, prompt, owned_globs, max_turns, timeout_seconds, on_event, effort="high",
-                               commands=()):
-        kind, node, _ = find_work(prompt)
-        self.seen.append({"kind": kind, "cwd": Path(cwd), "prompt": prompt, "commands": commands, "globs": owned_globs})
-        await on_event(ArenaEvent(timestamp_ms=0, event_type="node_tool_activity", agent=self.agent_id,
-                                  payload={"kind": "edit", "target": "x", "ok": True}))
-        answer = self.turns[kind](Path(cwd), find_files(prompt))
-        fields = answer if isinstance(answer, dict) else {"summary": answer or ""}
-        return WorkspaceTurnResult(**{"agent": self.agent_id, "ok": True, **fields})
-
-
-class Events(list):
-    def __call__(self, event_type, **fields):
-        self.append(ArenaEvent(timestamp_ms=0, event_type=event_type, **fields))
-
-    def of(self, kind):
-        return [e for e in self if e.event_type == kind]
-
-
-TASK = WorktreeTask(
-    node_id="calc-core", title="Calculator", blurb="Adds two numbers.", instructions="Write add(a, b) in calc.py.",
-    acceptance_checks=["add(-1, 1) is 0"], owned_globs=["calc.py"], assigned_builder=AgentId.CLAUDE,
-)
-RULE = UserDirective(id=1, text="Whole numbers only", injected_at_round=RoundKind.SYNTHESIS, timestamp_ms=0)
-HIT = '''def test_adding_a_negative_number_works():
-    """add(-1, 1) is 0. It answers something else."""
-    from calc import add
-    assert add(-1, 1) == 0
-'''
-
-
-def attack_with(text: str | None, summary: str = "", **others):
-    def turn(cwd, files):
-        if text is not None:
-            write(cwd, {files[0]: text})
-        write(cwd, others.get("also", {}))
-        return summary
-    return turn
-
-
-def workbench(tmp_path: Path, calc: str = "def add(a, b):\n    return abs(a) + b\n") -> Path:
-    path = tmp_path / "part"
-    write(path, {**CALC, "calc.py": calc})
-    return path
-
-
-def engine(keeper, **changes) -> GauntletEngine:
-    def build_prompt(task, directives):
-        return f"{work_marker('build', task.node_id)}\n{files_marker(task.owned_globs)}\n{task.instructions}"
-    return GauntletEngine(keeper, build_prompt, **changes)
-
-
-async def review(path: Path, turn, events=None, **changes):
-    model = Model(AgentId.GPT, attack=turn)
-    profile = profile_for(path, **{k: v for k, v in changes.items() if k in ("test_command", "attack_glob")})
-    options = {k: v for k, v in changes.items() if k in ("test_timeout",)}
-    verdict, result = await engine(Folder(path), **options).attack(
-        TASK, path, profile, model, attempt=changes.get("attempt", 1), directives=[RULE],
-        emit=Events() if events is None else events)
-    return verdict, result, model
-
-
-async def test_a_failing_test_is_proof(tmp_path):
-    path, events = workbench(tmp_path), Events()
-    verdict, result, model = await review(path, attack_with(HIT, "Negative numbers are added wrongly."), events)
-    file = "tests/test_gauntlet_calc_core_1.py"
-    assert result.ok and not verdict.passed and verdict.reviewed and verdict.attack_files == [file]
-    (proof,) = verdict.proven_failures
-    assert proof.reproducer_file == file and proof.exit_code == 1 and proof.tests_failed == 1
-    assert proof.test_command == [*PYTEST, file]
-    assert "adding a negative number works" in proof.root_cause_summary and "assert 2 == 0" in proof.root_cause_summary
-    assert "assert 2 == 0" in proof.stdout_tail and str(path) not in proof.stdout_tail
-    assert (path / file).read_text("utf-8") == HIT  # it goes back to the builder with it
-    assert (verdict.builder, verdict.reviewer, verdict.attempt) == (AgentId.CLAUDE, AgentId.GPT, 1)
-
-    assert [e.payload["phase"] for e in events.of("gauntlet_attack")] == ["writing", "running"]
-    (told,) = events.of("gauntlet_verdict")
-    assert told.payload["proven"][0].keys() == {"title", "file", "excerpt"}
-    assert told.payload.keys() == {"passed", "attempt", "tests_run", "tests_failed", "reviewed", "summary", "proven", "unproven"}
-    assert told.payload["tests_failed"] == 1 and events.of("node_tool_activity")
-    assert all(e.node_id == "calc-core" and e.agent == AgentId.GPT for e in events)
-
-    (seen,) = model.seen
-    assert seen["globs"] == [file] and seen["cwd"] == path and list(seen["commands"]) == [PYTEST]
-
-
-async def test_grumbling_is_not_proof(tmp_path, quick):
-    verdict, *_ = await review(workbench(tmp_path), attack_with(None, "The code is ugly and surely wrong."), test_command=quick)
-    assert verdict.passed and verdict.proven_failures == [] and verdict.attack_files == []
-    assert verdict.ignored_unproven_notes == ["The code is ugly and surely wrong."] and verdict.tests_run == 1
-
-
-async def test_what_the_reviewer_could_not_show_is_written_down(tmp_path, quick):
-    good = HIT.replace("-1, 1) == 0", "1, 1) == 2")
-    said = "NOTHING FOUND\nUNPROVEN: Very large numbers may be slow.\n- UNPROVEN: Names are odd."
-    verdict, *_ = await review(workbench(tmp_path), attack_with(good, said), test_command=quick)
-    assert verdict.passed and verdict.attack_files == ["tests/test_gauntlet_calc_core_1.py"] and verdict.tests_run == 2
-    assert verdict.ignored_unproven_notes == ["Very large numbers may be slow.", "Names are odd."]
-    verdict, *_ = await review(workbench(tmp_path / "b"), attack_with(good, "NOTHING FOUND"), test_command=quick)
-    assert verdict.ignored_unproven_notes == []
-
-
-FLAKY = '''from pathlib import Path
-def test_x():
-    mark = Path(__file__).parent.parent.parent / "seen"
-    first = not mark.exists()
-    mark.write_text("x")
-    assert not first
-'''
-BROKEN = {
-    "syntax": "def test_x(:\n",
-    "needs_a_package": "import not_installed_anywhere\ndef test_x(): assert False\n",
-    "imports_too_early": "from calc import not_promised\ndef test_x(): assert False\n",
-    "typo": "def test_x():\n    assert ad(1, 1) == 3\n",
-    "needs_a_package_inside": "def test_x():\n    import not_installed_anywhere\n",
-    "fixture_fails": "import pytest\n@pytest.fixture\ndef broken(): raise ValueError\ndef test_x(broken): pass\n",
-    "no_such_fixture": "def test_x(no_such_fixture): pass\n",
-    "expected_failure": "import pytest\n@pytest.mark.xfail(strict=True)\ndef test_x(): pass\n",
-    "empty": "x = 1\n",
-    "one_good_one_typo": HIT + "\n\ndef test_y():\n    assert nonsense\n",
-}
-
-
-async def test_what_is_wrong_with_the_attack_is_not_wrong_with_the_part(tmp_path):
-    """The real pytest's report on all of them at once, read as if each had been alone."""
-    path = workbench(tmp_path)
-    good = {"finds_it": HIT, "missing_name": "def test_x():\n    from calc import promised\n"}
-    write(path, {f"tests/test_{name}.py": text for name, text in {**BROKEN, **good}.items()})
-    report = tmp_path / "report.xml"
-    ran = await run_command([*PYTEST, "--continue-on-collection-errors", "--tb=short", "-o", "junit_family=xunit1",
-                             f"--junitxml={report}"], path, 60)
-    shots = {name: gauntlet._from_report(ran, gauntlet._read_report(report), {f"test_{name}.py"}, path)
-             for name in [*BROKEN, *good]}
-    assert ran.exit_code == 1 and [n for n, s in shots.items() if not s.broken] == list(good)
-    assert all(len(shots[n].failures) == 1 for n in good)
-
-
-@pytest.mark.parametrize("text", [BROKEN["syntax"], FLAKY, "import os\nos._exit(1)\n",
-                                  "import time\ndef test_x(): time.sleep(60)\n"], ids=["syntax", "flaky", "exits", "hangs"])
-async def test_a_broken_attack_never_counts_and_does_not_stay(tmp_path, quick, text):
-    path = workbench(tmp_path)
-    verdict, result, _ = await review(path, attack_with(text, "It is broken!"), test_timeout=2, test_command=quick)
-    assert result.ok and verdict.passed and verdict.proven_failures == [] and verdict.attack_files == []
-    assert verdict.ignored_unproven_notes and not list((path / "tests").glob("test_gauntlet*"))
-
-
-async def test_a_reviewer_that_edits_the_code_has_its_edits_put_back(tmp_path, quick):
-    path, events = workbench(tmp_path, CALC["calc.py"]), Events()
-    also = {"calc.py": "def add(a, b):\n    return 99\n", "tests/helper.py": "x = 1\n"}
-    verdict, *_ = await review(path, attack_with(HIT, "", also=also), events, test_command=quick)
-    assert (path / "calc.py").read_text("utf-8") == CALC["calc.py"] and not (path / "tests/helper.py").exists()
-    assert verdict.passed and any("calc.py" in note for note in verdict.ignored_unproven_notes)
-    (told,) = events.of("scope_violation")
-    assert told.payload == {"files": ["calc.py", "tests/helper.py"]} and told.agent == AgentId.GPT
-    assert verdict.scope_violation_files == []  # that field is about the builder
-
-
-async def test_a_reviewer_that_ran_out_says_nothing_about_the_part(tmp_path):
-    path, events = workbench(tmp_path), Events()
-
-    def turn(cwd, files):
-        write(cwd, {files[0]: HIT, "calc.py": "half"})
-        return {"ok": False, "rate_limited": True}
-
-    verdict, result, _ = await review(path, turn, events)
-    assert result.rate_limited and not verdict.reviewed and not verdict.proven_failures
-    assert sorted(p.name for p in path.rglob("*.py")) == ["calc.py", "conftest.py", "test_calc.py"]
-    assert "abs" in (path / "calc.py").read_text("utf-8") and not events.of("gauntlet_verdict")
-
-
-async def test_a_cancelled_review_cleans_up(tmp_path):
-    path = workbench(tmp_path)
-
-    def turn(cwd, files):
-        write(cwd, {files[0]: HIT, "calc.py": "half"})
-        raise asyncio.CancelledError
-
-    with pytest.raises(asyncio.CancelledError):
-        await review(path, turn)
-    assert "abs" in (path / "calc.py").read_text("utf-8") and len(list(path.rglob("*.py"))) == 3
-
-
-async def test_the_projects_own_tests_count_too(tmp_path, quick):
-    path = workbench(tmp_path, "def add(a, b):\n    return 0\n")
-    good = "def test_x():\n    from calc import add\n    assert add(0, 0) == 0\n"
-    verdict, *_ = await review(path, attack_with(good), test_command=quick)
-    assert not verdict.passed and [p.reproducer_file for p in verdict.proven_failures] == [""]
-    assert "add" in verdict.proven_failures[0].root_cause_summary
-
-
-async def test_an_attack_that_only_upsets_other_tests_is_thrown_out(tmp_path, quick):
-    path = workbench(tmp_path, CALC["calc.py"])
-    write(path, {"tests/test_z.py": "def test_z():\n    import calc\n    assert calc.add(1, 1) == 2\n"})
-    spoils = "def test_x():\n    import calc\n    calc.add = lambda a, b: 7\n"
-    verdict, *_ = await review(path, attack_with(spoils), attack_glob="tests/test_a_*.py", test_command=quick)
-    assert verdict.passed and verdict.attack_files == [] and "other tests" in verdict.ignored_unproven_notes[0]
-
-
-async def test_later_attacks_know_the_earlier_ones_and_never_overwrite(tmp_path, quick):
-    path = workbench(tmp_path, CALC["calc.py"])
-    write(path, {"tests/test_gauntlet_calc_core_1.py": HIT, "tests/test_gauntlet_calc_core_2.py": "# the user's\n",
-                 "tests/test_gauntlet_calc_1.py": "# another part's\n"})
-    verdict, _, model = await review(path, attack_with(HIT), attempt=2, test_command=quick)
-    assert (path / "tests/test_gauntlet_calc_core_2.py").read_text("utf-8") == "# the user's\n"
-    assert find_files(model.seen[0]["prompt"]) == ["tests/test_gauntlet_calc_core_2b.py"]
-    assert "> - tests/test_gauntlet_calc_core_1.py" in model.seen[0]["prompt"]
-    assert verdict.passed and verdict.attack_files == [f"tests/test_gauntlet_calc_core_{n}.py" for n in ("1", "2", "2b")]
-
-
-async def test_nobody_reviews_their_own_part(tmp_path):
-    path = workbench(tmp_path)
-    with pytest.raises(WorkshopError, match="own"):
-        await engine(Folder(path)).attack(TASK, path, profile_for(path), Model(AgentId.CLAUDE), attempt=1, directives=[],
-                                          emit=Events())
-
-
-async def test_own_tests(tmp_path):
-    good, bad, none = workbench(tmp_path / "a"), workbench(tmp_path / "b", "def add(:\n"), tmp_path / "c"
-    none.mkdir()
-    checker = engine(Folder(tmp_path))
-    assert await checker.own_tests(good, profile_for(good)) == (1, None)
-    passed, failure = await checker.own_tests(bad, profile_for(bad))
-    assert passed == 0 and failure.exit_code == 2 and failure.reproducer_file == "" and failure.tests_failed == 1
-    assert "SyntaxError" in failure.root_cause_summary
-    assert await checker.own_tests(none, profile_for(none)) == (0, None)  # a project without tests has no broken ones
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-async def test_a_node_project_is_judged_the_same_way(tmp_path):
-    path = tmp_path / "part"
-    write(path, {"package.json": '{"type": "module"}', "calc.js": "export const add = (a, b) => Math.abs(a) + b;\n",
-                 "tests/calc.test.js": "import test from 'node:test';\ntest('fine', () => {});\n"})
-    node = {"test_command": ["node", "--test"], "attack_glob": "tests/gauntlet_*.test.js"}
-    head = "import test from 'node:test';\nimport assert from 'node:assert';\n"
-    body = "test('adds negatives', async () => {{ const c = await import('../calc.js'); assert.equal({}(-1, 1), 0); }});\n"
-    for wrong in (head + "test('x', () => {", "import 'nowhere-to-be-found';\n", head + body.format("add")):
-        verdict, *_ = await review(path, attack_with(wrong), **node)
-        assert verdict.passed and verdict.attack_files == []
-    verdict, *_ = await review(path, attack_with(head + body.format("c.add")), **node)
-    (proof,) = verdict.proven_failures
-    assert proof.reproducer_file == "tests/gauntlet_calc_core_1.test.js" and "adds negatives" in proof.root_cause_summary
-
-
-def test_the_attack_prompt():
-    file = "tests/test_gauntlet_calc_core_1.py"
-    for duel in (False, True):
-        text = attack_prompt(TASK, file=file, command=[".venv/Scripts/python.exe", "-m", "pytest", file], attempt=2,
-                             directives=[RULE], built=["calc.py"], duel=duel)
-        assert text.splitlines()[:2] == [work_marker("duel_attack" if duel else "attack", "calc-core", 2),
-                                         files_marker([file])]
-        assert find_work(text) == ("duel_attack" if duel else "attack", "calc-core", 2) and find_files(text) == [file]
-        for words in ("> Write add(a, b) in calc.py.", "> - add(-1, 1) is 0", "> - Whole numbers only", "> - calc.py",
-                      f"python.exe -m pytest {file}"):
-            assert words in text
-        assert not re.search(r"claude|gemini|gpt|codex|\bagy\b", text, re.I)
-        assert "{" not in text
-
-
-# --- duels -----------------------------------------------------------------------------------
-
-
-def builds(calc: str, **more):
-    return lambda cwd, files: write(cwd, {"calc.py": calc, **more})
-
-
-async def test_a_duel(tmp_path, quick):
-    root = make_repo(tmp_path / "r")
-    keeper = await manager(root, test_command=quick)
-    right = "def add(a, b):\n    return b + a\n"
-    slow = "import time\n\n\ndef add(a, b):\n    time.sleep(0.15)\n    return a + b\n"
-    wrong = "def add(a, b):\n    return abs(a) + b\n"
-    good = HIT.replace("-1, 1) == 0", "2, 3) == 5")
-    models = {
-        AgentId.CLAUDE: Model(AgentId.CLAUDE, build=builds(wrong), duel_attack=attack_with(good)),
-        AgentId.GEMINI: Model(AgentId.GEMINI, build=builds(slow), duel_attack=attack_with(HIT, also={"calc.py": "x"})),
-        AgentId.GPT: Model(AgentId.GPT, build=builds(right, **{"stray.txt": "x"}), duel_attack=attack_with("def (")),
-    }
-    events, turns = Events(), []
-    outcome = await engine(keeper, note=turns.append).duel(TASK, keeper.profile, models, directives=[RULE], emit=events)
-
-    assert outcome.winner == AgentId.GPT and outcome.contestants == list(models) and not outcome.open_failures
-    assert outcome.winning_branch == "crucible/run-1/duel-calc-core-3"
-    winner = Path(outcome.winning_worktree)
-    assert winner == root / ".crucible_wt/duel-calc-core-3"
-    assert not (winner / "stray.txt").exists() and (winner / "calc.py").read_text("utf-8") == right
-    assert sorted(p.name for p in (winner / "tests").glob("*gauntlet*")) == [
-        "test_gauntlet_calc_core_d1.py", "test_gauntlet_calc_core_d2.py"]  # what it withstood stays
-    assert git(root, "show", f"{outcome.winning_branch}:calc.py") == right.strip()
-
-    cells = {(c.attacker, c.defender): c for c in outcome.matrix}
-    assert len(cells) == 9 and [k for k, c in cells.items() if not c.passed] == [(AgentId.GEMINI, AgentId.CLAUDE)]
-    assert "add(-1, 1) == 0" in cells[AgentId.GEMINI, AgentId.CLAUDE].failure_excerpt
-    assert cells[AgentId.GPT, AgentId.CLAUDE].tests_run == 0  # its file does not even load
-    assert outcome.pass_rates["claude"] < outcome.pass_rates["gemini"] == outcome.pass_rates["gpt"] == 1
-    assert outcome.median_latency_ms["gpt"] < outcome.median_latency_ms["gemini"]
-    assert "GPT" in outcome.decided_by and "faster" in outcome.decided_by
-
-    archive = root / ".crucible_duels/calc-core"
-    assert outcome.archive_dir == str(archive) and sorted(p.name for p in archive.iterdir()) == ["claude.patch", "gemini.patch"]
-    assert "abs(a)" in (archive / "claude.patch").read_text("utf-8")
-    assert "gauntlet" not in (archive / "claude.patch").read_text("utf-8")
-    assert [p.name for p in (root / ".crucible_wt").iterdir() if p.name.startswith("duel")] == [winner.name]
-    assert git(root, "status", "--porcelain") == ""
-
-    for agent, model in models.items():
-        build, attack = model.seen
-        assert build["cwd"].name == f"duel-calc-core-{list(models).index(agent) + 1}" and attack["cwd"] != build["cwd"]
-        assert not re.search(r"claude|gemini|gpt", attack["prompt"], re.I)
-    assert len(turns) == 6
-    assert events[0].event_type == "duel_started" and events[0].payload == {"contestants": ["claude", "gemini", "gpt"]}
-    assert len(events.of("duel_cell_result")) == 9 and events[-1].event_type == "duel_winner"
-    assert events[-1].agent == AgentId.GPT and events[-1].payload.keys() == {
-        "winner", "pass_rates", "latency_ms", "decided_by", "archive_dir"}
-    assert all(e.node_id == "calc-core" for e in events)
-
-
-async def test_a_duel_with_one_left_standing(tmp_path, quick):
-    keeper = await manager(make_repo(tmp_path / "r"), test_command=quick)
-    models = {
-        AgentId.CLAUDE: Model(AgentId.CLAUDE, build=lambda cwd, files: {"ok": False, "rate_limited": True}),
-        AgentId.GPT: Model(AgentId.GPT, build=builds("def add(a, b):\n    return abs(a) + b\n"), duel_attack=attack_with(HIT)),
-    }
-    outcome = await engine(keeper).duel(TASK, keeper.profile, models, directives=[], emit=Events())
-    assert outcome.winner == AgentId.GPT and "Only" in outcome.decided_by
-    assert [p.reproducer_file for p in outcome.open_failures] == ["tests/test_gauntlet_calc_core_d2.py"]
-    assert outcome.pass_rates == {"claude": 0.0, "gpt": 0.0}
-
-    models = {AgentId.CLAUDE: models[AgentId.CLAUDE], AgentId.GPT: Model(AgentId.GPT, build=builds("def add(:\n"))}
-    with pytest.raises(WorkshopError, match="Claude.*GPT"):
-        await engine(keeper).duel(TASK, keeper.profile, models, directives=[], emit=Events())
+    assert (await keeper.open("other")).is_dir()
+
+
+# --- running things --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("output", "counts"), [
+    ("..F\n=== short test summary info ===\nFAILED a.py::t\n1 failed, 2 passed in 0.12s", (2, 1)),
+    ("\x1b[32m=== \x1b[1m12 passed\x1b[0m, 1 skipped, 2 xfailed in 62.10s (0:01:02) ===\x1b[0m", (12, 0)),
+    ("ERROR tests/x.py\n!!! Interrupted: 1 error during collection !!!\n1 error in 0.10s", (0, 1)),
+    ("no tests ran in 0.01s", (0, 0)),
+    ("the user says 5 passed in the text", (0, 0)),
+    ("ℹ tests 3\nℹ pass 2\nℹ fail 1", (2, 1)),
+    ("# tests 3\n# pass 3\n# fail 0", (3, 0)),
+    ("test result: ok. 3 passed; 0 failed; 0 ignored\ntest result: FAILED. 1 passed; 2 failed; 0 ignored", (4, 2)),
+    ("--- PASS: TestA (0.00s)\n    --- PASS: TestA/sub (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL", (1, 1)),
+    ("ok  \texample.com/a\t0.2s\nok  \texample.com/b\t(cached)", (2, 0)),
+    ("Tests:       1 failed, 2 skipped, 7 passed, 10 total", (7, 1)),
+    ("      Tests  1 failed | 4 passed (5)", (4, 1)),
+    ("  5 passing (20ms)\n  2 failing", (5, 2)),
+    ("Ran 6 tests in 0.01s\n\nFAILED (failures=1, errors=2)", (3, 3)),
+    ("Ran 6 tests in 0.01s\n\nOK", (6, 0)),
+])
+def test_counts_what_each_runner_prints(output, counts):
+    assert count_tests(output) == counts
+
+
+async def test_a_command_gives_back_its_exit_code_and_words(tmp_path):
+    code = "import sys, os; print('hi'); print('oops', file=sys.stderr); print(os.getcwd()); sys.exit(3)"
+    ran = await run_command([sys.executable, "-c", code], tmp_path, 30)
+    assert ran.exit_code == 3 and ran.stdout.startswith("hi\n") and "oops" in ran.stderr
+    assert Path(ran.stdout.splitlines()[1]).samefile(tmp_path) and ran.duration_ms > 0
+
+
+async def test_a_command_that_hangs_is_stopped_and_says_so(tmp_path):
+    ran = await run_command([sys.executable, "-uc", "print('started'); import time; time.sleep(60)"], tmp_path, 1)
+    assert ran.exit_code == 124 and "started" in ran.stdout and "did not finish" in ran.stderr
+
+
+async def test_a_missing_program_is_said_plainly(tmp_path):
+    with pytest.raises(WorkshopError, match="no-such-program"):
+        await run_command(["no-such-program", "x"], tmp_path, 5)
+    with pytest.raises(WorkshopError, match=r"\.venv/bin/nothing"):
+        await run_command([".venv/bin/nothing"], tmp_path, 5)
+
+
+def test_tests_never_see_a_secret(monkeypatch):
+    secrets = ["ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "MYSQL_PWD", "OPENAI_APIKEY"]
+    for name in secrets:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("DATABASE_URL", "postgres://me:hunter2@db/x")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("ORDINARY", "fine")
+    env = clean_env()
+    assert not {*secrets, "DATABASE_URL", "CLAUDECODE"} & set(env)
+    assert env["ORDINARY"] == "fine" and any(name.upper() == "PATH" for name in env)
+
+
+def test_the_worktrees_own_python_is_found(tmp_path):
+    python = tmp_path / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"")
+    profile = RepoProfile(root_path=".", test_command=[".venv/Scripts/python.exe", "-m", "pytest"])
+    assert relative_command(profile, tmp_path) == [str(python), "-m", "pytest"]

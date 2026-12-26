@@ -213,7 +213,8 @@ class WorktreeManager:
             raise WorkshopError("The integration checkout is not a part.")
         here = await self._find(name)
         if here and (fresh or not here.path.is_dir() or self._ready(here) is None):
-            await self._empty(here)
+            if not await self._empty(here):
+                raise WorkshopError(f"{here.path} is in use by another program. Close that program, then resume the build.")
             await self._forget(name, here)
             here = None
         if not here:
@@ -335,10 +336,7 @@ class WorktreeManager:
 
     @_whole
     async def _prepare(self) -> None:
-        if self.profile.is_existing_repo:
-            await self._open_repository()
-        else:
-            await self._new_repository()
+        resumed = await (self._open_repository() if self.profile.is_existing_repo else self._new_repository())
         if not self._common.is_dir():  # the root is a worktree or a submodule itself
             self._common = (self.root / await self._git("rev-parse", "--git-common-dir")).resolve()
         self._exclude()
@@ -352,7 +350,7 @@ class WorktreeManager:
         if not self.profile.is_existing_repo:
             here = Checkout(self.root, self._common, self._line)
         else:
-            found = (await self._listed()).get(self._line)
+            found = (await self._listed()).get(self._line) if resumed else None
             if found and not found.is_dir():
                 await self._git("worktree", "remove", "--force", "--force", str(found))
                 found = None
@@ -363,7 +361,8 @@ class WorktreeManager:
         self._known[INTEGRATION], self.integration = here, here.path
         await self._recover(here)
 
-    async def _open_repository(self) -> None:
+    async def _open_repository(self) -> bool:
+        """Whether this build had begun already."""
         if not (self.root / ".git").exists():
             raise WorkshopError(f"{self.root} is not a git repository. Go to the top folder of one, or run `git init` "
                                 "there and commit your files first.")
@@ -377,12 +376,14 @@ class WorktreeManager:
             raise WorkshopError(f"{self._line!r} cannot be the name of a branch.")
         try:
             await self._begin(start)
+            return False
         except WorkshopError:
             if not await self._tip(self._line):
                 raise
-            await self._claim()
+        await self._claim()
+        return True
 
-    async def _new_repository(self) -> None:
+    async def _new_repository(self) -> bool:
         self.root.mkdir(parents=True, exist_ok=True)
         content = {p.name for p in self.root.iterdir()}
         if ".git" in content:
@@ -391,7 +392,7 @@ class WorktreeManager:
                 if not await self._tip(self._line):
                     raise WorkshopError(f"{self.root} already holds another repository. Choose another folder.")
                 await self._claim()
-                return
+                return True
         if content - {".git"}:
             raise WorkshopError(f"{self.root} is not empty. Choose a new folder.")
         await self._git("init", "-q")
@@ -399,6 +400,7 @@ class WorktreeManager:
         await self._git("symbolic-ref", "HEAD", f"refs/heads/{self._line}")
         empty = await self._git("mktree")
         await self._begin(await self._git("commit-tree", empty, "-m", "Start"))
+        return False
 
     async def _begin(self, commit: str) -> None:
         """Create the integration branch. Its first reflog entry is how a resumed build knows it again."""
@@ -528,7 +530,7 @@ class WorktreeManager:
         self._known[name] = Checkout(path, self._admin(path), branch)
         return self._known[name]
 
-    async def _empty(self, here: Checkout) -> None:
+    async def _empty(self, here: Checkout) -> bool:
         """Delete the folder, outside the lock: with a .venv in it this takes a while."""
         if here.path.parent != self._home or _is_link(here.path) or _is_link(self._home):
             raise WorkshopError(f"{here.path} is not a folder this build made, so it stays.")
@@ -536,16 +538,14 @@ class WorktreeManager:
             if (here.gitdir / "locked").read_text("utf-8").strip() != "initializing":  # git's own word while adding
                 raise WorkshopError(f"{here.path} is locked. Run `git worktree unlock` on it first.")
         (here.gitdir / "crucible-ready").unlink(missing_ok=True)  # a half-deleted folder must not be taken for a good one
-        await _to_the_end(_insist(functools.partial(_remove_tree, here.path)))
+        return await _to_the_end(_insist(functools.partial(_remove_tree, here.path)))
 
     @_whole
     async def _forget(self, name: str, here: Checkout) -> None:
         self._known.pop(name, None)
-        if (tip := await self._tip(here.branch)) is None or here.path.exists():
-            # Git may give up on the folder for the same reason we did; the entry goes all the same.
-            await self._try("worktree", "remove", "--force", "--force", str(here.path))
-        else:
-            await self._git("worktree", "remove", "--force", "--force", str(here.path))
+        if await self._try("worktree", "remove", "--force", "--force", str(here.path)) is None:
+            await _insist(functools.partial(_remove_tree, here.gitdir))  # half a folder is left, which git will not have
+        tip = await self._tip(here.branch)
         if name != INTEGRATION and tip and await self._try("merge-base", "--is-ancestor", tip, self._line) is not None:
             await self._git("update-ref", "-d", f"refs/heads/{here.branch}", tip)  # `git branch -d` rewrites the config
 
@@ -586,10 +586,14 @@ class WorktreeManager:
         self._check_name(name)
         branch = self.branch(name)
         here = await self._find(name)
-        start = await self._try("merge-base", f"refs/heads/{self._line}", f"refs/heads/{branch}")
+        find_start = self._try("merge-base", f"refs/heads/{self._line}", f"refs/heads/{branch}")
+        if here:
+            start, now = await asyncio.gather(find_start, self._see(here))
+        else:
+            start, now = await find_start, Snapshot(f"refs/heads/{branch}", frozenset())
         if not start:
             raise WorkshopError(f"There is no worktree for {name}.")
-        return start, await self._see(here) if here else Snapshot(f"refs/heads/{branch}", frozenset())
+        return start, now
 
     async def _see(self, here: Checkout) -> Snapshot:
         """The checkout as a tree, through an index of our own; the real one stays as it is."""
@@ -667,8 +671,8 @@ class WorktreeManager:
 
     async def _commit(self, here: Checkout, message: str) -> str | None:
         ref = f"refs/heads/{here.branch}"
-        tip, tree = (await self._git("rev-parse", ref, f"{ref}^{{tree}}")).splitlines()
-        now = await self._see(here)
+        tips, now = await asyncio.gather(self._git("rev-parse", ref, f"{ref}^{{tree}}"), self._see(here))
+        tip, tree = tips.splitlines()
         if now.tree == tree:
             return None
         sha = await self._git("commit-tree", now.tree, "-p", tip, "-m", message)
