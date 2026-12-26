@@ -911,19 +911,21 @@ def test_somebody_who_is_free_at_ten_past():
 ''',
     P: '''"""Every clock on earth, in steps of fifteen minutes."""
 
-import pytest
-
 from porch_light.overlap import overlap
 from porch_light.shared import DAY, Person
 
 
-@pytest.mark.parametrize("offset", range(-12 * 60, 14 * 60 + 1, 15))
-def test_a_lunch_break_anywhere_lands_at_the_right_hour(offset):
+def test_a_lunch_break_anywhere_lands_at_the_right_hour():
     here = Person("Maya", 0, ((0, DAY),))
-    there = Person("Sam", offset, ((12 * 60, 13 * 60),))
-    start = (12 * 60 - offset) % DAY
-    assert overlap(here, there) == [(start, start + 60)]
-    assert overlap(there, here) == [(12 * 60, 13 * 60)]
+    wrong = []
+    for offset in range(-12 * 60, 14 * 60 + 1, 15):
+        there = Person("Sam", offset, ((12 * 60, 13 * 60),))
+        start = (12 * 60 - offset) % DAY
+        if overlap(here, there) != [(start, start + 60)]:
+            wrong.append(offset)
+        if overlap(there, here) != [(12 * 60, 13 * 60)]:
+            wrong.append(offset)
+    assert wrong == [], "minutes ahead of UTC"
 ''',
 }
 
