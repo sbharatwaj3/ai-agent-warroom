@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from crucible.contracts import (
     FAMILIES,
@@ -25,6 +26,9 @@ from crucible.contracts import (
     RoundKind,
     RuleCode,
 )
+
+if TYPE_CHECKING:
+    from .build_state import BuildState
 
 TRAVEL = 0.55  # seconds a beam needs to reach its card
 DRAIN = 0.8  # seconds an integrity bar takes to settle
@@ -293,6 +297,7 @@ class ArenaState:
         self.last_ms = 0
         self.last_at = 0.0
         self.busy_until = 0.0
+        self.build: BuildState | None = None  # the second act, once it has begun
         self._free_at = 0.0
         self._cues: list[Cue] = []
         self._cues_before_round = 0
@@ -377,6 +382,14 @@ class ArenaState:
     def apply(self, event: ArenaEvent, now: float | None = None) -> None:
         now = event.timestamp_ms / 1000 if now is None else now
         self.last_ms, self.last_at = event.timestamp_ms, now
+        if event.event_type == "build_started":
+            from .build_state import BuildState  # it draws on this module
+
+            self.build = BuildState()
+        if self.build:
+            self.build.apply(event, now)
+            if event.event_type not in ("run_error", "run_completed", "champion_unmasked"):
+                return  # the second act keeps its own books
         if event.event_type != "hard_steer":  # its text already arrived as a user_directive
             getattr(self, f"_on_{event.event_type}")(event, event.payload, now)
 

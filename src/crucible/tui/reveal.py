@@ -94,6 +94,7 @@ class Unveil(CanvasView):
 
 class RevealScreen(Animated):
     BINDINGS = [
+        Binding("enter", "build_it", show=False),
         Binding("b", "build", show=False),
         Binding("c", "copy", show=False),
         Binding("g", "graveyard", show=False),
@@ -196,7 +197,8 @@ class RevealScreen(Animated):
         if not self.settled:
             return [("any key", "name the author" if self.age < AUTHOR else "open the blueprint")]
         what = "blueprint" if self.showing_build else "build prompt"
-        out = [("b", what), ("c", "copy this page"), ("r", "replay the debate")]
+        out = [("Enter", "build it")] if self.app.can_build else []
+        out += [("b", what), ("c", "copy this page"), ("r", "replay the debate")]
         if self.state.graveyard():
             out.append(("g", "graveyard"))
         return [*out, ("Esc", "arena"), *([("h", "home")] if self.app.can_go_home else []), ("q", "quit")]
@@ -204,6 +206,8 @@ class RevealScreen(Animated):
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action in ("build", "copy", "graveyard", "reel"):
             return self.settled
+        if action == "build_it":
+            return self.settled and self.app.can_build
         if action == "home":
             return self.settled and self.app.can_go_home
         return True
@@ -215,6 +219,9 @@ class RevealScreen(Animated):
         await self.query_one(Markdown).update(self.page())
         self.query_one("#reading").scroll_home(animate=False)
         self.show_keys()
+
+    def action_build_it(self) -> None:
+        self.app.build_this()
 
     def action_copy(self) -> None:
         self.app.copy_to_clipboard(self.page())

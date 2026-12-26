@@ -282,9 +282,9 @@ class WhisperBar(Input):
 
     BINDINGS = [Binding("escape", "leave", "Back to the arena")]
 
-    def __init__(self) -> None:
+    def __init__(self, hint: str = "Type / to add a rule. It applies next round; start with ! to restart now.") -> None:
         super().__init__(
-            placeholder="Type / to add a rule. It applies next round; start with ! to restart now.",
+            placeholder=hint,
             id="whisper", compact=True, select_on_focus=False,
         )  # fmt: skip
 

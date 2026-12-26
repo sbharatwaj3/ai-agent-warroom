@@ -249,15 +249,18 @@ class Trail(CanvasView):
         c.clear(t.bg)
         x = 4 if c.w < 130 else 20
         x = c.text(x, 1, "crucible", t.accent, attr=BOLD) + 4
-        for i, name in enumerate(STEPS):
+        for i, name in enumerate(self.screen.STEPS):
             here = i == self.screen.step
             mark = "✓" if i < self.screen.step else str(i + 1)
             x = c.text(x, 1, f"{mark} {name}", t.accent if here else t.dim, attr=BOLD if here else 0)
-            if i < len(STEPS) - 1:
+            if i < len(self.screen.STEPS) - 1:
                 x = c.text(x, 1, "  ›  ", t.line)
 
 
 class AskScreen(Animated):
+    STEPS = STEPS
+    WHO = "Who should debate it?"
+    FIRST = "#topic"  # what the first step is about
     BINDINGS = [
         Binding("ctrl+s", "next", show=False, priority=True),
         Binding("enter", "next", show=False),
@@ -277,18 +280,9 @@ class AskScreen(Animated):
         yield self.trail
         with ContentSwitcher(initial="step0", id="steps"):
             with VerticalScroll(id="step0", classes="step", can_focus=False):
-                yield Static("What should they work on?", classes="head")
-                yield PromptBox(placeholder="Write it the way you would ask any AI. An idea, a problem, a plan, anything.", id="topic", compact=True)
-                yield Examples(id="examples")
-                yield Static("Only if you like. One per line.", classes="hint")
-                with Horizontal(classes="field"):
-                    yield Label("It must")
-                    yield TextArea(placeholder="such as: cost less than 20 euros", id="constraints", compact=True)
-                with Horizontal(classes="field"):
-                    yield Label("It must not be")
-                    yield TextArea("\n".join(IdeationBrief(topic="-").kill_list), id="kill", compact=True)
+                yield from self.what()
             with Vertical(id="step1", classes="step"):
-                yield Static("Who should debate it?", classes="head")
+                yield Static(self.WHO, classes="head")
                 self.lineup = LineUp(id="lineup")
                 yield self.lineup
                 yield Static(id="table")
@@ -303,6 +297,7 @@ class AskScreen(Animated):
                     yield Label("Web research")
                     notes = {"on": "They look up what exists. Better, and slower.", "off": "They use only what they know."}
                     yield Choice(("on", "off"), 0 if chosen.web else 1, notes, id="web")
+                yield from self.afterwards()
             with Vertical(id="step3", classes="step"):
                 yield Static(id="summary")
                 with VerticalScroll(id="exact"):
@@ -312,9 +307,28 @@ class AskScreen(Animated):
             yield Static(id="trouble")
         yield KeyLine(id="keys")
 
+    def what(self) -> ComposeResult:
+        yield Static("What should they work on?", classes="head")
+        yield PromptBox(placeholder="Write it the way you would ask any AI. An idea, a problem, a plan, anything.", id="topic", compact=True)
+        yield Examples(id="examples")
+        yield Static("Only if you like. One per line.", classes="hint")
+        with Horizontal(classes="field"):
+            yield Label("It must")
+            yield TextArea(placeholder="such as: cost less than 20 euros", id="constraints", compact=True)
+        with Horizontal(classes="field"):
+            yield Label("It must not be")
+            yield TextArea("\n".join(IdeationBrief(topic="-").kill_list), id="kill", compact=True)
+
+    def afterwards(self) -> ComposeResult:
+        notes = {"stop at the plan": "You get a full plan, and can still have it built later.",
+                 "build it": "For ideas that are programs. The winner is built and tested; you see the plan first."}  # fmt: skip
+        with Horizontal(classes="field"):
+            yield Label("Afterwards")
+            yield Choice(tuple(notes), 0, notes, id="then")
+
     def on_mount(self) -> None:
         super().on_mount()
-        self.query_one("#topic").focus()
+        self.query_one(self.FIRST).focus()
         self.run_worker(self._find_models, thread=True, exit_on_error=False)
         self.changed()
 
@@ -400,7 +414,7 @@ class AskScreen(Animated):
         self.query_one("#next", Button).label = "Send it" if step == 3 else "Next"
         if step == 3:
             self._review()
-        self.query_one(("#topic", "#lineup", "#mode", "#exact")[step]).focus()
+        self.query_one((self.FIRST, "#lineup", "#mode", "#exact")[step]).focus()
         self.show_keys()
         self.wake()
         self.call_after_refresh(self.tick)
@@ -415,8 +429,8 @@ class AskScreen(Animated):
         self.action_next()
 
     def action_next(self) -> None:
-        if self.step == 0 and not self.query_one("#topic", PromptBox).text.strip():
-            self._complain("Write what they should work on first, or press Tab to borrow an example.")
+        if self.step == 0 and (missing := self.missing()):
+            self._complain(missing)
             self.query_one("#topic").focus()
         elif self.step == 1 and not self.picks():
             self._complain("At least one model has to take part. Press space to bring one in.")
@@ -424,6 +438,12 @@ class AskScreen(Animated):
             self._go(self.step + 1)
         else:
             self._send()
+
+    def missing(self) -> str:
+        """Why the first step is not finished, if it is not."""
+        if self.query_one("#topic", PromptBox).text.strip():
+            return ""
+        return "Write what they should work on first, or press Tab to borrow an example."
 
     def action_back(self) -> None:
         if self.step:
@@ -459,18 +479,29 @@ class AskScreen(Animated):
         web = "with web research" if brief.web_research else "without web research"
         out.append(f"\n{describe(self.picks())}\n", ink)
         out.append(f"{MODE_NAMES[brief.mode]}, {brief.effort} thinking, {web}. Expect 10 to 20 minutes.\n", ink)
+        if self.query_one("#then", Choice).value == "build it":
+            out.append("Afterwards the winner is built. You see the plan for that first and can still say no.\n", ink)
         out.append("\nThis is the exact text each of them receives first. Your words are under “The brief”.", dim)
         self.query_one("#summary", Static).update(out)
         self.query_one("#prompt", Static).update(Text(self.app.desk.prompt(brief), dim))
 
-    def _send(self) -> None:
+    def _remember(self) -> None:
         saved, brief = self.app.desk.settings, self.brief()
         saved.off = [c.family for c in self.chairs if c.ready and not c.on]
         saved.models |= {c.family: c.option.id for c in self.chairs if c.option}
         saved.mode, saved.effort, saved.web = brief.mode, brief.effort, brief.web_research
         self.app.desk.save()
+
+    def launch(self) -> None:
+        if self.query_one("#then", Choice).value == "build it":
+            self.app.start(self.brief(), self.picks(), build=True)
+        else:
+            self.app.start(self.brief(), self.picks())
+
+    def _send(self) -> None:
+        self._remember()
         try:
-            self.app.start(brief, self.picks())
+            self.launch()
         except Exception as error:  # a launch can fail for reasons only its message explains
             self._complain(f"Could not start: {error}")
 
