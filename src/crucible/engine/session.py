@@ -80,6 +80,15 @@ class LiveSession:
         self._kind = RoundKind.DIVERGE
         self._failures: dict[AgentId, str] = {}  # this round's
 
+    @property
+    def run_id(self) -> str:
+        return self._run_id
+
+    @property
+    def rules(self) -> list[str]:
+        """What the viewer asked for on the way, in their words."""
+        return [directive.text for directive in self._steering.directives]
+
     async def _play(self) -> None:
         """The rounds, from first to last."""
         raise NotImplementedError
