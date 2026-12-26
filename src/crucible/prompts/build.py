@@ -335,7 +335,9 @@ def triage(
         f"- The test is wrong: it demands something the description rules out, or something nobody could have known from it. Delete that test file and change nothing else. You may delete only: {', '.join(f'`{a}`' for a in attacks)}.\n\n"
         "If the description is silent and the test asks for something a user would plainly expect, the code is wrong."
         if attacks
-        else "- The project's own tests fail. Repair the code, in the files of the part."
+        else "Repair the code, in the files of the part."
+        if failures
+        else "What was wrong has been undone. Make the part work within its own files; if it already does, change nothing."
     )
     return _join(
         _head("triage", task, attempt),
