@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import re
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,22 +12,29 @@ import pytest
 from test_providers import ALL, SPAWNER, Fake, alive, wait_until
 
 from crucible.contracts import (
+    ASSEMBLY,
+    FOUNDATION,
     AgentId,
     AgentVisualState,
+    PlanDraft,
     ProviderQuotaStatus,
     WorkshopError,
     WorkspaceTurnResult,
+    files_marker,
+    work_marker,
 )
 from crucible.providers import (
     ClaudeProvider,
     GeminiProvider,
     GptProvider,
+    MockProvider,
     QuotaManager,
     base,
+    mock_project,
 )
 from crucible.providers.limits import read_refusal
 
-# ruff: noqa: ASYNC240  (test helpers touch files)
+# ruff: noqa: ASYNC221, ASYNC240  (test helpers run short processes and touch files)
 
 CLAUDE, GEMINI, GPT = AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT
 PYTEST = [".venv\\Scripts\\python.exe", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
@@ -563,3 +572,247 @@ def test_credit_and_states_are_copies():
     assert (state.tasks_completed, state.gauntlet_kills_proven, state.duels_won) == (2, 1, 1)
     state.tasks_completed = 99
     assert quota.states()[1].tasks_completed == 2
+
+
+# ---- the mock builds Porch Light ----
+
+PLAN, FEAT = mock_project.PLAN, mock_project.FEAT_PLAN
+
+
+def globs_of(plan, node):
+    if node in (FOUNDATION, ASSEMBLY):
+        return getattr(plan, f"{node}_globs")
+    return next(p.owned_globs for p in plan.parts if p.node_id == node)
+
+
+async def mock_work(cwd, kind, node, attempt=1, *, who=CLAUDE, files=None, plan=PLAN, log=None, extra="", mock=None):
+    async def on_event(event):
+        if log is not None:
+            log.append(event)
+
+    globs = files or globs_of(plan, node)
+    return await (mock or MockProvider(who, speed=0)).invoke_workspace(
+        cwd=str(cwd), prompt=f"{work_marker(kind, node, attempt)}\n{files_marker(globs)}\n{extra}",
+        owned_globs=globs, max_turns=30, timeout_seconds=60, on_event=on_event, commands=[PYTEST])
+
+
+def suite(cwd, *paths):
+    """Our own run of the tests, in a process of its own. (exit code, output)"""
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *paths], cwd=cwd,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    return done.returncode, done.stdout + done.stderr
+
+
+def failed(output):
+    """The test files with a failure in them."""
+    return set(re.findall(r"(?m)^FAILED ([^:]+)::", output.replace("\\", "/")))
+
+
+def attack_file(node, n=1):
+    return f"tests/test_gauntlet_{node.replace('-', '_')}_{n}.py"
+
+
+def tree_of(cwd):
+    return {p.relative_to(cwd).as_posix() for p in cwd.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+
+async def ask_plan(prompt):
+    async def ignore(_event): ...
+
+    return await MockProvider(CLAUDE, speed=0).invoke_structured(
+        prompt=prompt, response_model=PlanDraft, web_research=False, effort="high", timeout_seconds=60,
+        on_event=ignore)
+
+
+@pytest.mark.parametrize("prompt,name,parts", [
+    (work_marker("plan", "ship") + "\nPorch Light", "porch-light", 4),
+    (work_marker("plan", "feat") + "\nadd something", "quiet-hours", 1),
+    ("Plan a change to this existing repository.", "quiet-hours", 1),
+])
+async def test_mock_plans_are_sound(prompt, name, parts):
+    plan = await ask_plan(prompt)
+    assert (plan.project_name, len(plan.parts), plan.packages, plan.stack) == (name, parts, [], "python")
+    ids = [p.node_id for p in plan.parts]
+    assert all(re.fullmatch(r"[a-z][a-z0-9-]*", i) for i in ids) and not {FOUNDATION, ASSEMBLY} & set(ids)
+    owned = [g for node in (FOUNDATION, *ids, ASSEMBLY) for g in globs_of(plan, node)]
+    assert len(owned) == len(set(owned)) and not any("*" in g or "\\" in g for g in owned)
+    assert sum(p.high_risk for p in plan.parts) == (1 if parts > 1 else 0)
+    for i, part in enumerate(plan.parts):
+        assert set(part.depends_on) <= set(ids[:i])
+        assert len(part.title.split()) <= 3 and len(part.blurb.split()) <= 14
+        assert 3 <= len(part.acceptance_checks) <= 6
+        assert any(g.startswith("tests/test_") for g in part.owned_globs)
+        for owned_file in part.owned_globs:
+            assert owned_file in part.instructions
+
+
+def test_the_parts_are_the_ones_the_debate_described():
+    from crucible.providers.mock_content import CONCEPTS
+
+    assert {p.node_id for p in PLAN.parts} == {module for module, _ in CONCEPTS["Porch Light"]["modules"]}
+
+
+async def test_porch_light_is_built_broken_fixed_and_works(tmp_path):
+    order = [("contracts", FOUNDATION), *(("build", p.node_id) for p in PLAN.parts), ("integrate", ASSEMBLY)]
+    broken, attacks = [], []
+    builder = {"overlap": GEMINI}
+    for kind, node in order:
+        log, before = [], tree_of(tmp_path)
+        result = await mock_work(tmp_path, kind, node, who=builder.get(node, CLAUDE), log=log)
+        assert result.ok and result.summary and sorted(result.files_touched) == sorted(globs_of(PLAN, node))
+        assert tree_of(tmp_path) - before == set(globs_of(PLAN, node))
+        assert len(tools(log)) >= 5 and tools(log)[-1][0] == "run" and result.commands_run
+        if kind == "contracts":
+            continue
+        path = attack_file(node)
+        result = await mock_work(tmp_path, "attack", node, who=GPT, files=[path])
+        assert result.ok and result.files_touched == [path]
+        attacks.append((tmp_path / path).read_text(encoding="utf-8"))
+        code, output = suite(tmp_path)
+        if code:
+            assert code == 1 and failed(output) == {path}, output  # its own tests miss the bug
+            broken.append(node)
+            fixed = await mock_work(tmp_path, "fix", node, 2, extra=f"{path} failed:\n{output}", log=(log := []))
+            assert fixed.ok and ("read", path, True) in tools(log)
+            assert set(fixed.files_touched) <= set(globs_of(PLAN, node))
+            again = attack_file(node, 2)
+            await mock_work(tmp_path, "attack", node, 2, files=[again])
+            attacks.append((tmp_path / again).read_text(encoding="utf-8"))
+    assert broken == ["glow"] and len(set(attacks)) == len(attacks) and code == 0
+    done = subprocess.run([sys.executable, *PLAN.how_to_run.split()[1:]], cwd=tmp_path, capture_output=True,
+                          text=True, encoding="utf-8", timeout=30)
+    assert done.returncode == 0 and "Lisbon" in done.stdout and "Leeds" in done.stdout
+    lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--select", "E,F,I,B,UP",
+                           "--line-length", "100", "."], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert lint.returncode == 0, lint.stdout
+
+
+async def test_one_rival_only_grumbles(tmp_path):
+    result = await mock_work(tmp_path, "attack", "switch", files=[attack_file("switch")])
+    assert "no test" in result.summary.lower() and "\n- " in result.summary
+
+
+async def test_triage_repairs_the_code_and_says_so(tmp_path):
+    await mock_work(tmp_path, "contracts", FOUNDATION)
+    await mock_work(tmp_path, "build", "glow")
+    await mock_work(tmp_path, "attack", "glow", files=[attack_file("glow")])
+    assert suite(tmp_path)[0] == 1
+    result = await mock_work(tmp_path, "triage", "glow", 3, who=GEMINI, extra=attack_file("glow"))
+    assert suite(tmp_path)[0] == 0 and "code" in result.summary
+
+
+async def test_a_duel_has_one_wrong_one_slow_and_one_fast(tmp_path):
+    codes, passed, seconds = set(), {}, {}
+    suites = {who: f"tests/test_gauntlet_duel_{who.value}.py" for who in (CLAUDE, GEMINI, GPT)}
+    for who in suites:
+        cwd = tmp_path / who.value
+        cwd.mkdir()
+        await mock_work(cwd, "contracts", FOUNDATION)
+        await mock_work(cwd, "build", "overlap", who=who)
+        codes.add((cwd / "porch_light" / "overlap.py").read_text(encoding="utf-8"))
+        for rival, path in suites.items():
+            await mock_work(cwd, "duel_attack", "overlap", who=rival, files=[path])
+        code, output = suite(cwd)
+        assert code in (0, 1) and failed(output) <= set(suites.values()), output  # its own tests miss it
+        for rival, path in suites.items():
+            passed[rival, who] = path not in failed(output)
+        clock = "import sys,time; sys.path.insert(0,'.'); from porch_light.overlap import overlap; " \
+                "from porch_light.shared import Person as P; t=time.perf_counter(); " \
+                "[overlap(P('a',0,((0,1440),)),P('b',o,((720,780),))) for o in range(0,600,15)]; " \
+                "print(time.perf_counter()-t)"
+        seconds[who] = float(subprocess.run([sys.executable, "-c", clock], cwd=cwd, capture_output=True, text=True,
+                                            timeout=30, check=True).stdout)
+    assert len(codes) == 3
+    assert [who for who in suites if not all(passed[r, who] for r in suites)] == [CLAUDE]
+    assert any(passed[r, CLAUDE] for r in suites)  # wrong in a corner, not everywhere
+    assert seconds[GEMINI] > 10 * seconds[GPT]
+
+
+async def test_a_family_that_duels_itself_still_brings_three_ideas(tmp_path):
+    codes = set()
+    for who in (CLAUDE, AgentId.CLAUDE_2, AgentId.CLAUDE_3):
+        await mock_work(tmp_path / who.value, "build", "overlap", who=who)
+        codes.add((tmp_path / who.value / "porch_light" / "overlap.py").read_text(encoding="utf-8"))
+    assert len(codes) == 3
+
+
+async def test_feat_adds_one_module_to_any_python_repository(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1\n")
+    for kind, node in (("contracts", FOUNDATION), ("build", "quiet-hours"), ("integrate", ASSEMBLY)):
+        result = await mock_work(tmp_path, kind, node, plan=FEAT)
+        assert sorted(result.files_touched) == sorted(globs_of(FEAT, node))
+        if kind != "contracts":
+            await mock_work(tmp_path, "attack", node, files=[attack_file(node)], plan=FEAT)
+    code, output = suite(tmp_path)
+    assert code == 0 and "13 passed" in output, output
+    assert (tmp_path / "app.py").read_text() == "x = 1\n"
+
+
+async def test_mock_writes_only_what_the_prompt_allows(tmp_path):
+    for node in ("switch", "stranger"):
+        cwd = tmp_path / node
+        result = await mock_work(cwd, "build", node, files=["porch_light/switch.py", "../out.py", "/x/y.py"])
+        assert result.files_touched == ["porch_light/switch.py"] and tree_of(cwd) == {"porch_light/switch.py"}
+    assert {p.name for p in tmp_path.iterdir()} == {"switch", "stranger"}
+
+
+async def test_mock_copes_with_parts_it_has_never_seen(tmp_path):
+    result = await mock_work(tmp_path, "build", "rate-limit", files=["src/limit/**", "tests/test_limit.py"])
+    assert result.files_touched == ["src/limit/rate_limit.py", "tests/test_limit.py"]
+    await mock_work(tmp_path, "attack", "rate-limit", files=["tests/test_gauntlet_rate_limit_1.py"])
+    code, output = suite(tmp_path)
+    assert code == 0 and "2 passed" in output
+
+
+async def test_mock_edits_are_spread_over_the_turn_and_wait_at_the_gate(tmp_path):
+    mock = MockProvider(CLAUDE, speed=1, gate=asyncio.Event())
+    slept, log = [], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    mock._sleep = sleep
+    task = asyncio.create_task(mock_work(tmp_path, "build", "switch", log=log, mock=mock))
+    await asyncio.sleep(0.05)
+    assert not log and not tree_of(tmp_path)
+    mock.gate.set()
+    await task
+    assert 8 < sum(slept) < 12 and len(slept) == len(log)
+    edits = [i for i, e in enumerate(log) if e.payload.get("kind") == "edit"]
+    assert len(edits) >= 4 and edits[-1] - edits[0] > len(log) / 3
+    states = [e.visual_state.value for e in log if e.event_type == "agent_state"]
+    assert states[0] == "THINKING" and states[-1] == "DONE" and "DRAFTING" in states
+    assert any(e.event_type == "agent_stream_chunk" for e in log)
+
+
+async def test_a_whole_mock_build_takes_a_minute_and_a_half_or_so(tmp_path):
+    """The longest chain of turns; our own test runs come on top."""
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    mock = MockProvider(CLAUDE, speed=1)
+    mock._sleep = sleep
+
+    async def ignore(_event): ...
+
+    await mock.invoke_structured(prompt="p", response_model=PlanDraft, web_research=False, effort="high",
+                                 timeout_seconds=60, on_event=ignore)
+    for kind, node, attempt in [
+        ("contracts", FOUNDATION, 1), ("build", "glow", 1), ("attack", "glow", 1), ("fix", "glow", 2),
+        ("attack", "glow", 2), ("build", "connect", 1), ("attack", "connect", 1), ("integrate", ASSEMBLY, 1),
+        ("attack", ASSEMBLY, 1),
+    ]:
+        files = [attack_file(node, attempt)] if kind == "attack" else None
+        await mock_work(tmp_path, kind, node, attempt, files=files, mock=mock)
+    assert 60 <= sum(slept) <= 90
+
+
+async def test_porch_light_keeps_to_plain_words():
+    """New users read this first, and nobody's name or home may be in it."""
+    texts = [t for files in mock_project.every_file() for t in files.values()]
+    assert len(texts) > 15
+    for text in texts:
+        assert text.endswith("\n") and not text.endswith("\n\n") and "\t" not in text
+        assert not re.search(r"[A-Z]:\\|/home/|/Users/|\bTODO\b|—", text)
