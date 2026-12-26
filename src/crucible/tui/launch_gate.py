@@ -176,7 +176,8 @@ class GateView(CanvasView):
             place = "Your own files stay as they are: the result is a new branch, which you can merge or throw away."
         lines = [(cost(f), t.text), (place, t.text)]
         if s.uncommitted:
-            lines.append((f"{s.uncommitted} files you have not committed yet are not part of it.", t.damage_text))
+            files = "One file you have not committed yet is" if s.uncommitted == 1 else f"{s.uncommitted} files you have not committed yet are"
+            lines.append((f"{files} not part of it.", t.damage_text))
         if s.packages:
             lines.append((f"These packages will be downloaded: {', '.join(s.packages)}", t.damage_text))
         if not s.mock:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
+import stat
 import subprocess
-import tempfile
 import time
+import uuid
 from collections import Counter
 from collections.abc import Awaitable, Iterable, Sequence
 from dataclasses import dataclass
@@ -142,14 +144,16 @@ async def _write_check(agent: AgentId, provider: AgentProvider) -> ProviderHealt
     async def ignore(_event: ArenaEvent) -> None:
         pass
 
-    with tempfile.TemporaryDirectory(prefix="write-check-", dir=home, ignore_cleanup_errors=True) as folder:
-        cwd = Path(folder)
+    # Not made by `tempfile`: on Windows its folders are private to the user, and Codex's sandbox is then shut out.
+    cwd = home / f"write-check-{uuid.uuid4().hex[:12]}"
+    cwd.mkdir()
+    try:
         (cwd / "colour.txt").write_text("red\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "start"]):
             await asyncio.to_thread(_git, cwd, *args)
         start = time.monotonic()
         result = await provider.invoke_workspace(
-            cwd=folder,
+            cwd=str(cwd),
             prompt=f"{work_marker('build', 'write-check')}\n{files_marker(['hello.txt', 'colour.txt'])}\n\n"
                    "This is a check that you can change files. In the current folder, create hello.txt with the one "
                    "word hello in it, and change the word in colour.txt from red to blue. Do nothing else.",
@@ -158,6 +162,8 @@ async def _write_check(agent: AgentId, provider: AgentProvider) -> ProviderHealt
         health = ProviderHealth(agent=agent, ok=False, raw_preview=result.summary[:80],
                                 latency_ms=max(1, int((time.monotonic() - start) * 1000)))
         changed = (await asyncio.to_thread(_git, cwd, "status", "--porcelain")).splitlines()
+    finally:
+        shutil.rmtree(cwd, onexc=_unlock)
     missing = [name for line, name in (("?? hello.txt", "hello.txt"), (" M colour.txt", "colour.txt"))
                if line not in changed]
     if not result.ok:
@@ -168,6 +174,13 @@ async def _write_check(agent: AgentId, provider: AgentProvider) -> ProviderHealt
                         else f"it said it was done, but {' and '.join(missing)} did not change")
     health.ok = not health.error
     return health
+
+
+def _unlock(remove, name, _error) -> None:
+    """git's own files are read-only, and Windows will not delete those. What still stays does no harm."""
+    with contextlib.suppress(OSError):
+        os.chmod(name, stat.S_IWRITE)
+        remove(name)
 
 
 def _git(cwd: Path, *args: str) -> str:

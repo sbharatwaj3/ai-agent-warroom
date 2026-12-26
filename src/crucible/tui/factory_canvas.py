@@ -10,7 +10,7 @@ from math import sin
 from crucible.contracts import AgentId, AgentVisualState, NodeStatus, ProviderQuotaStatus
 
 from .arena_canvas import BOLD, Canvas, legible, mix
-from .build_state import Blow, BuildState, Part
+from .build_state import Blow, BuildState, Part, tests
 from .icons import WIDTH, draw_emblem
 from .state import ease
 from .text import cells, fit, wrap
@@ -81,7 +81,7 @@ def caption(f: Floor, part: Part) -> str:
         by = step.holder or part.reviewer
         return f"{NAMES[by]} attacks it" if by else "under attack"
     if step.status is S.MERGED:
-        return f"joined, {part.tests} tests" if part.tests else "joined"
+        return f"joined, {tests(part.tests)}" if part.tests else "joined"
     if step.status in (S.BUILDING, S.CONTRACT) and (step.holder or part.builder):
         return f"{NAMES[step.holder or part.builder]} builds it"
     return part.words(f.now)
@@ -205,7 +205,7 @@ def draw_break(c: Canvas, m: int, y: int, w: int, rows: int, f: Floor, t: Theme)
     """The newest thing that broke, in one sentence; before anything has, what the chosen or busiest part is for."""
     if found := f.s.newest_break(f.now):
         part, blow = found
-        fixed = part.status(f.now) in (S.MERGED, S.GAUNTLET)
+        fixed = part.mended(blow, f.now)
         x = m
         if blow.agent:
             x = c.text(x, y, f"{GLYPHS[blow.agent]} {NAMES[blow.agent]}", t.agents[blow.agent][0], attr=BOLD)

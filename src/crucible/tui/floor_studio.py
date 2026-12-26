@@ -229,7 +229,8 @@ def _pencil(ink: Ink, box: dict, part: Part, f: Floor) -> None:
     corners = [*box["top"], *box["left"]]
     x0, x1 = min(q[0] for q in corners), max(max(q[0] for q in corners), max(q[0] for q in box["side"]))
     y0, y1 = min(q[1] for q in corners), max(q[1] for q in corners)
-    if blow := part.under_attack(now):
+    open_flaw = part.broken(now)
+    if not open_flaw and (blow := part.under_attack(now)):
         if ago(blow, now) is None:
             flight, landed = strikes(blow, now)
             n = int((now - blow.at) / 1.35)
@@ -240,7 +241,7 @@ def _pencil(ink: Ink, box: dict, part: Part, f: Floor) -> None:
                 if reach >= 1:
                     ink.line((hx, hy), (hx + 5, hy - 1), RED)
                     ink.line((hx, hy), (hx + 1, hy - 5), RED)
-    elif blow := part.broken(now):
+    elif blow := open_flaw:
         drawn = min(1.0, (now - blow.judged) / 0.7)
         mended = part.repaired(now)
         cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * 0.62, (y1 - y0) * 0.62

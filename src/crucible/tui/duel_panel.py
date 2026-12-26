@@ -8,7 +8,7 @@ from math import exp, sin
 from crucible.contracts import AgentId, AgentVisualState
 
 from .arena_canvas import BOLD, Canvas, legible, mix
-from .build_state import Cell, Duel, Part
+from .build_state import Cell, Duel, Part, tests
 from .factory_canvas import CRIMSON, Floor, embers, noise, sparks
 from .icons import WIDTH, draw_emblem
 from .lettering import BIG, banner_width, draw_banner
@@ -156,7 +156,7 @@ def _cell(c: Canvas, x: int, y: int, w: int, h: int, cell: Cell | None, attacker
     solid = [mix(ground, 0xFFFFFF, flash * 0.5)] * 3
     c.fill(x + 1, y + (h - 1) // 2, cells(word) + 2, 1, solid[0])
     c.text(x + 2, y + (h - 1) // 2, word, legible(0xFFFFFF if t.bg < 0x808080 else t.text, ground, 4.5), attr=BOLD)
-    note = f"{cell.run} tests" if cell.passed else f"{cell.failed} of {cell.run} tests fail"
+    note = tests(cell.run) if cell.passed else f"{cell.failed} of {cell.run} fail"
     space = w - cells(word) - 5
     if cells(note) <= space:
         left = x + 4 + cells(word)

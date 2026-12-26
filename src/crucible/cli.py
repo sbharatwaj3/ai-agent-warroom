@@ -97,7 +97,9 @@ def doctor(
         able = {h.agent for h in report if h.ok}
         with console.status("Letting each of them change a file in a throwaway folder"):
             written = asyncio.run(run_write_check({a: p for a, p in build_providers().items() if a in able}))
-        report = [next((w for w in written if w.agent == h.agent), h) for h in report]
+        for h in report:
+            if w := next((w for w in written if w.agent == h.agent), None):
+                h.ok, h.error, h.fix = w.ok, w.error, w.fix
     table = Table("Model", "Status", "Time", "Binary", box=None, pad_edge=False)
     for h in report:
         status = "[green]ready[/]" if h.ok else "[red]not ready[/]"

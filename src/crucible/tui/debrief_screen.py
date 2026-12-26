@@ -13,6 +13,7 @@ from textual.widgets import Markdown
 from crucible.contracts import AgentVisualState, PipelineEntryKind
 
 from .arena_canvas import BOLD, Canvas, CanvasView, mix
+from .build_state import plain, tests
 from .factory_canvas import embers
 from .icons import WIDTH, draw_emblem
 from .lettering import BIG, SMALL, banner_width, draw_banner, name_plate
@@ -59,9 +60,10 @@ class Headline(CanvasView):
         else:
             centre(c, 0, c.w, y, fit(name, c.w - 4), t.accent, attr=BOLD)
             y += 2
-        tests = f"{d.total_tests_passed} tests pass" if d.all_tests_passed else f"{d.total_tests_passed} tests pass, but not all of them"
+        count = f"{tests(d.total_tests_passed)} pass" + ("es" if d.total_tests_passed == 1 else "")
+        count = count if d.all_tests_passed else f"{count}, but not all of them"
         stuck = len(d.escalated_nodes) + len(d.blocked_nodes)
-        words = f"is built, and {tests}" if good else f"{len(d.merged_nodes)} parts stand, {stuck} need you. {tests}."
+        words = f"is built, and {count}" if good else f"{len(d.merged_nodes)} parts stand, {stuck} need you. {count}."
         centre(c, 0, c.w, y, words, t.text, attr=BOLD)
         broke = sum(not v.passed and bool(v.proven_failures or v.reviewer_summary) for v in d.gauntlet_verdicts)
         note = f"{broke} flaw{'s' if broke != 1 else ''} found and fixed before you ever saw {'them' if broke != 1 else 'it'}" if broke and good else ""
@@ -166,7 +168,7 @@ class DebriefScreen(Animated):
         if broken:
             out += ["## What broke on the way", "| Part | Broken by | What was wrong |\n| --- | --- | --- |\n" + "\n".join(
                 f"| {_cell(self._title(v.node_id))} | {NAMES[v.reviewer] if v.reviewer != v.builder else 'its own tests'} | "
-                f"{_cell(v.proven_failures[0].root_cause_summary if v.proven_failures else v.reviewer_summary or 'It touched files that are not its own')} |"
+                f"{_cell(plain(v.proven_failures[0].root_cause_summary) if v.proven_failures else v.reviewer_summary or 'It touched files that are not its own')} |"
                 for v in broken)]  # fmt: skip
             out.append("The tests that found these stay in the project, so the same mistakes cannot come back unnoticed.")
         for duel in d.duel_outcomes:

@@ -139,3 +139,7 @@ agy --input-format stream-json --output-format stream-json --sandbox --mode acce
   `.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider`. Without `no:cacheprovider` pytest leaves folders the
   user cannot open.
 - None of them can commit. Only we run git.
+- **A worktree must not lie in a folder made by Python's `tempfile`.** Since 3.13 `mkdtemp` gives it a private access list on
+  Windows, and Codex's sandbox is refused every write, while the turn itself still ends well.
+- Claude Code gives every session a scratch folder under `%TEMP%/claude/` and lets its file tools write there without asking.
+  Seen in a real build: a reviewer wrote a fuzzing script there. Its shell rules still refuse everything but the test command.

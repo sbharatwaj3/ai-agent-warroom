@@ -478,3 +478,37 @@ async def test_the_demo_goes_on_with_a_build_when_asked():
         await settle(pilot, lambda: isinstance(app.screen, LaunchGateScreen) and app.floor().s.gate_open)
         await pilot.press("s")
         await settle(pilot, lambda: type(app.screen).__name__ == "HomeScreen")
+
+
+async def test_a_stopped_build_can_be_gone_on_with_from_the_list():
+    from crucible.contracts import IdeationBrief
+    from crucible.engine.store import Store
+
+    store = Store()
+    ids = [store.create_run(IdeationBrief(topic=topic), mock=True) for topic in ("a lamp", "a clock")]
+    store.finish_run(ids[0], "aborted", 10)
+    store.finish_run(ids[1], "completed", 10)
+    store.close()
+
+    class Shelf(PaperDesk):
+        went_on = None
+
+        def unfinished(self):
+            return {ids[0]}
+
+        def resume(self, run_id):
+            self.went_on = run_id
+            return BuildScript([], hold=True)
+
+    app, _ = office()
+    app.desk = desk = Shelf()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("p")
+        await settle(pilot, lambda: "did not finish, but can go on" in seen(app) and "built" in seen(app))
+        assert "go on building" not in keys_of(app)  # the newest one is done
+        await pilot.press("g")
+        assert desk.went_on is None
+        await pilot.press("down")
+        await settle(pilot, lambda: "go on building" in keys_of(app))
+        await pilot.press("g")
+        await settle(pilot, lambda: desk.went_on == ids[0])

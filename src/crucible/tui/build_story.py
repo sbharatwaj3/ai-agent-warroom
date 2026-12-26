@@ -52,7 +52,7 @@ def happening(f: Floor) -> str:
         status = part.status(now)
         if now - at > 9 and status is not S.GAUNTLET:
             continue
-        if status is S.BOUNCED and (blow := part.broken(now)):
+        if status in (S.BOUNCED, S.GAUNTLET) and (blow := part.broken(now)):
             who = NAMES[blow.agent] if blow.agent else "The check"
             return f"{who} broke {part.title} with a test that really fails. It goes back to {NAMES[part.builder]} to be fixed."
         if status is S.MERGED:
@@ -63,12 +63,17 @@ def happening(f: Floor) -> str:
             return f"{part.title} keeps breaking, so a third model decides who is right."
         if status is S.GAUNTLET and (blow := part.under_attack(now)) and blow.agent and ago(blow, now) is None:
             return f"{NAMES[blow.agent]} did not write {part.title}, and tries to break it. Only a failing test counts."
+    held = [p for p in s.parts.values() if p.status(now) is S.GAUNTLET]
+    if held and all((b := p.under_attack(now)) and ago(b, now) is not None for p in held):
+        return f"{held[0].title} held. It joins the project once everything still works together with it."
     busy = [p for p in s.parts.values() if p.status(now) in (S.BUILDING, S.CONTRACT, S.BOUNCED)]
     if len(busy) == 1:
         who = NAMES[busy[0].step(now).holder or busy[0].builder]
         return f"{who} is building {busy[0].title}, in a copy of the project of its own."
     if busy:
         return f"{len(busy)} parts are being built side by side, each in its own copy of the project."
+    if held:
+        return f"{len(held)} parts are under attack. Only what holds joins the project."
     if s.rests and len(s.rests) == len(s.agents):
         return "All models have reached their limits. The build goes on by itself as soon as one is back."
     return "Waiting for the next free model."

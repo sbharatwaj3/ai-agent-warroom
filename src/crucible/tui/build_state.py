@@ -7,6 +7,7 @@ Every drawing is a pure function of (state, now).
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from math import exp
@@ -32,6 +33,20 @@ WORKING = (S.CONTRACT, S.BUILDING, S.BOUNCED, S.TRIAGE)
 HOLD = {S.GAUNTLET: 2.6, S.BOUNCED: 3.4, S.MERGED: 2.0, S.TRIAGE: 1.5, S.ESCALATED: 2.5}  # shortest time a step shows
 SETTLE = 1.1  # seconds the level of a part takes to change
 FLOW = 1.6  # seconds the metal needs from one part to the next
+_JARGON = re.compile(r"\b\w*(?:Error|Exception|Failure)(?: \[\w+\])?: ?|^E\s+")
+_TEST_RUN = re.compile(r"\bpytest\b|--test\b|\b(?:npm|pnpm|yarn|cargo|go) (?:run )?test\b|\bjest\b|\bvitest\b")
+
+
+def plain(cause: str) -> str:
+    """What a failing test says, without the words of its machinery."""
+    words = _JARGON.sub("", clean(cause)).strip(" .:")
+    return words[:1].upper() + words[1:]
+
+
+def tests(n: int) -> str:
+    return f"{n} test" if n == 1 else f"{n} tests"
+
+
 VERBS = {"edit": "writes", "run": "runs", "read": "reads", "search": "looks up"}
 
 
@@ -146,9 +161,20 @@ class Part:
 
     def broken(self, now: float) -> Blow | None:
         """The failure that is still open, if any."""
-        if self.status(now) not in (S.BOUNCED, S.TRIAGE, S.ESCALATED):
+        status = self.status(now)
+        if status is S.GAUNTLET:  # it has only just happened, and the part has not gone back yet
+            blow = self.under_attack(now)
+            return blow if blow and blow.broke and (blow.judged or now) < now else None
+        if status not in (S.BOUNCED, S.TRIAGE, S.ESCALATED):
             return None
         return next((b for b in reversed(self.blows) if b.broke and (b.judged or 0) <= now), None)
+
+    def mended(self, blow: Blow, now: float) -> bool:
+        """Whether this failure has been answered: the part went back for it and came out again."""
+        if self.status(now) is S.MERGED:
+            return True
+        back = [s.at for s in self.steps if s.status in (S.BOUNCED, S.TRIAGE) and (blow.judged or 0) - 4 < s.at <= now]
+        return bool(back) and self.status(now) is S.GAUNTLET and self.step(now).at > max(back)
 
     def repaired(self, now: float) -> float:
         """How far the open failure has been mended, 0..1: every file touched since then is a third of it."""
@@ -291,6 +317,15 @@ class BuildState:
     def _tick(self, now: float, agent: AgentId | None, text: str, part: Part | None, good: bool | None = None) -> None:
         self.ticks.append(Tick(now, agent, clean(text), part.title if part else "", good))
 
+    def _did(self, now: float, agent: AgentId | None, text: str, part: Part | None, good: bool | None) -> None:
+        """A command is told twice, when it starts and when it ends, and a file many times. Each is one line."""
+        title = part.title if part else ""
+        for tick in list(self.ticks)[-6:]:
+            if (tick.agent, tick.text, tick.part) == (agent, text, title) and now - tick.at < 90 and (tick.good is None or text.startswith("writes")):
+                tick.good = good
+                return
+        self._tick(now, agent, text, part, good)
+
     def _busy(self, until: float) -> None:
         self.busy_until = max(self.busy_until, until)
 
@@ -370,7 +405,7 @@ class BuildState:
 
     def _on_node_tool_activity(self, e: ArenaEvent, p: dict, now: float) -> None:
         part, kind, target = self._part(e), p["kind"], clean(p["target"])
-        short = target.rsplit("/", 1)[-1] if kind in ("edit", "read") else target
+        short = target.rsplit("/", 1)[-1] if kind in ("edit", "read") else "the tests" if _TEST_RUN.search(target) else target
         if agent := self.agents.get(e.agent):
             agent.line, agent.kind = f"{VERBS.get(kind, kind)} {short}", "tool"
             if not agent.working:
@@ -384,7 +419,7 @@ class BuildState:
                 have = part.levels[-1][1]
                 part.levels.append((max(now, part.levels[-1][0]), have + (0.9 - have) * 0.26 if have < 0.9 else have))
         if kind in ("edit", "run"):
-            self._tick(now, e.agent, f"{VERBS[kind]} {short}", part, p.get("ok"))
+            self._did(now, e.agent, f"{VERBS[kind]} {short}", part, p.get("ok"))
 
     def _on_scope_violation(self, e: ArenaEvent, p: dict, now: float) -> None:
         part, files = self._part(e), ", ".join(p["files"][:3])
@@ -412,14 +447,14 @@ class BuildState:
         blow.judged = max(now, blow.at + 1.6)
         blow.broke, blow.tests = not p["passed"], p.get("tests_run", 0)
         if proven:
-            blow.what, blow.excerpt = clean(proven[0]["title"]), proven[0].get("excerpt", "")
+            blow.what, blow.excerpt = plain(proven[0]["title"]), proven[0].get("excerpt", "")
         elif blow.broke:
             blow.what = clean(p.get("summary", "")) or "One of its tests failed"
         else:
             blow.what = clean(p.get("summary", ""))
         if blow.broke and e.agent:
             self.breaks_by[e.agent] = self.breaks_by.get(e.agent, 0) + 1
-        said = f"broke it: {blow.what}" if blow.broke else f"could not break it ({blow.tests} tests)"
+        said = f"broke it: {blow.what}" if blow.broke else f"could not break it ({tests(blow.tests)})"
         self._tick(now, e.agent, said, part, not blow.broke)
 
     def _on_duel_started(self, e: ArenaEvent, p: dict, now: float) -> None:
@@ -431,7 +466,7 @@ class BuildState:
         if (part := self._part(e)) and part.duel:
             at = max([now, *(c.at + 0.45 for c in part.duel.cells.values())])
             key = AgentId(p["attacker"]), AgentId(p["defender"])
-            part.duel.cells[key] = Cell(at, p["passed"], p["tests_run"], p["tests_failed"], clean(p.get("excerpt", "")))
+            part.duel.cells[key] = Cell(at, p["passed"], p["tests_run"], p["tests_failed"], plain(e.summary or p.get("excerpt", "")))
             self._busy(at + 1)
 
     def _on_duel_winner(self, e: ArenaEvent, p: dict, now: float) -> None:
@@ -440,7 +475,7 @@ class BuildState:
             duel.winner, duel.won_at = AgentId(p["winner"]), max([now, *(c.at + 1.2 for c in duel.cells.values())])
             duel.rates = {AgentId(a): v for a, v in p["pass_rates"].items()}
             duel.latency = {AgentId(a): v for a, v in p["latency_ms"].items()}
-            duel.decided_by, part.builder = clean(p["decided_by"]), duel.winner
+            duel.decided_by, part.builder = clean(p["decided_by"]).rstrip("."), duel.winner
             self._tick(now, duel.winner, "won the duel", part, True)
             self._busy(duel.won_at + 7)
 

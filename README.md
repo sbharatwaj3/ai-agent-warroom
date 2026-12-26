@@ -134,8 +134,9 @@ Each room has a machine of its own for this:
 | ![The drawing board](docs/images/drawing-board.png) | ![The launch gate](docs/images/gate.png) |
 
 **What you should know before you say yes.** The program and its tests are written by models, and the tests run on your computer with your
-rights, as with any coding assistant. While they work, the models can only change files in their own copy. GPT and Gemini
-run commands in a sandbox without network; Claude can run nothing but the project's tests. Passwords and keys in environment
+rights, as with any coding assistant. While they work, the models can only change files in their own copy (Claude also has a
+scratch folder among the system's temporary files). GPT and Gemini run commands in a sandbox without network; Claude can run nothing but
+the project's tests. Passwords and keys in environment
 variables are hidden from those tests. Only packages named in the plan you approved are installed.
 
 ## Afterwards

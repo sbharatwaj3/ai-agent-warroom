@@ -322,7 +322,7 @@ def _verdict(c: Canvas, m: int, y: int, f: Floor, roomy: bool) -> None:
     if found := f.s.newest_break(now):
         part, blow = found
         age = now - blow.judged
-        mended = part.status(now) in (S.MERGED, S.GAUNTLET)
+        mended = part.mended(blow, now)
         stamp = " REPAIRED " if mended else " BROKEN "
         who = f"{GLYPHS[blow.agent]} {NAMES[blow.agent]} on {part.title}" if blow.agent else part.title
         x = (c.w - cells(who) - cells(stamp) - 2) // 2

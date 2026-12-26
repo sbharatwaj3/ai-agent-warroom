@@ -19,6 +19,7 @@ from .contracts import (
 )
 from .engine.replay import ReplaySession
 from .engine.store import RunSummary, Store, default_runs_dir
+from .foundry.checkpoints import Checkpoints
 from .foundry.scheduler import BuildRequest
 from .prompts import TemplateCompiler
 from .providers.catalog import ModelOption, model_label, models
@@ -92,6 +93,17 @@ class Desk:
             return store.list_runs()
         finally:
             store.close()
+
+    def unfinished(self) -> set[str]:
+        """Builds that can be gone on with."""
+        store = Store()
+        try:
+            return set(Checkpoints(store).unfinished())
+        finally:
+            store.close()
+
+    def resume(self, run_id: str) -> BuildSession:
+        return runtime.resume_foundry(run_id, picks=self.line_up)
 
     def replay(self, run_id: str) -> RunSession:
         return ReplaySession(Store(), run_id)

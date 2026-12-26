@@ -29,7 +29,7 @@ MENU = (
     ("b", "Build something", "From a plan you have, or something new in a project of yours. Built and tested."),
     ("w", "How it works", "The whole thing on six short pages."),
     ("m", "My models", "Which AIs are ready on this computer, and how to add one."),
-    ("p", "Past debates", "Watch an old one again."),
+    ("p", "Past debates", "Watch an old one again, or go on with a build that was stopped."),
 )
 
 
@@ -390,7 +390,7 @@ class PastView(CanvasView, can_focus=True):
         t, runs = THEMES[self.app.mode], self.screen.runs
         c.clear(t.bg)
         m = 3
-        c.text(m, 1, "Past debates", t.accent, attr=BOLD)
+        c.text(m, 1, "Past debates and builds", t.accent, attr=BOLD)
         if not runs:
             c.text(m, 3, "There are none yet. Go back and press a to start one, or d for the demo.", t.text)
             return
@@ -403,13 +403,16 @@ class PastView(CanvasView, can_focus=True):
             when = run.started_at[:16].replace("T", " ")
             c.text(m, row, fit(run.topic, c.w - 2 * m - 20), t.accent if here else t.text, attr=BOLD)
             right(c, c.w - m, row, when, t.dim)
-            outcome = f"winner: {run.champion}" if run.champion else "did not finish"
+            outcome = f"winner: {run.champion}" if run.champion else "built" if run.status == "completed" else "did not finish"
+            if run.run_id in self.screen.open_builds:
+                outcome += ", and the build can go on" if run.champion else ", but can go on"
             by = f", an idea by {NAMES[run.winner]}" if run.winner else ""
             c.text(m, row + 1, fit(f"{outcome}{by}{'   demo' if run.mock else ''}", c.w - 2 * m), t.dim)
 
     def action_move(self, by: int) -> None:
         self.chosen = max(0, min(len(self.screen.runs) - 1, self.chosen + by))
         self.redraw()
+        self.screen.show_keys()
 
     def action_open(self) -> None:
         if self.screen.runs:
@@ -417,10 +420,15 @@ class PastView(CanvasView, can_focus=True):
 
 
 class PastScreen(Animated):
-    BINDINGS = [Binding("escape,p", "app.pop_screen", show=False), Binding("q", "app.quit", show=False)]
+    BINDINGS = [
+        Binding("g", "go_on", show=False),
+        Binding("escape,p", "app.pop_screen", show=False),
+        Binding("q", "app.quit", show=False),
+    ]
 
     def compose(self):
         self.runs = self.app.desk.past()
+        self.open_builds = self.app.desk.unfinished()
         self.view = PastView(id="past")
         yield self.view
         yield KeyLine(id="keys")
@@ -436,7 +444,21 @@ class PastScreen(Animated):
         return False
 
     def keys(self) -> list[tuple[str, str]]:
-        return [*([("↑ ↓", "choose"), ("Enter", "watch it")] if self.runs else []), ("Esc", "back")]
+        more = [("g", "go on building it")] if self._can_go_on() else []
+        return [*([("↑ ↓", "choose"), ("Enter", "watch it")] if self.runs else []), *more, ("Esc", "back")]
+
+    def _can_go_on(self) -> bool:
+        return bool(self.runs) and self.runs[self.view.chosen].run_id in self.open_builds
+
+    def action_go_on(self) -> None:
+        if not self._can_go_on():
+            return
+        try:
+            session = self.app.desk.resume(self.runs[self.view.chosen].run_id)
+        except Exception as error:  # its folder may be gone, or no model ready
+            self.app.notify(f"That build cannot go on: {error}", severity="error", markup=False)
+            return
+        self.app.begin(session)
 
     def play(self, run_id: str) -> None:
         try:

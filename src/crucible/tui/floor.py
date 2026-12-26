@@ -12,7 +12,7 @@ from crucible.contracts import ArenaMode
 
 from . import floor_colosseum, floor_studio, floor_tribunal, floor_warroom
 from .arena_canvas import BOLD, Canvas, CanvasView
-from .build_state import Part
+from .build_state import Part, tests
 from .build_story import FLOOR_HELP, KEY_HELP, RULES_HELP
 from .duel_panel import draw_duel
 from .factory_canvas import Floor, caption, status_ink
@@ -73,7 +73,7 @@ def draw_part(c: Canvas, part: Part, f: Floor, t: Theme) -> None:
                 break
             who = NAMES[blow.agent] if blow.agent else "Our own check"
             c.text(x, y, "✗" if blow.broke else "✓", t.damage_text if blow.broke else t.accent, attr=BOLD)
-            said = f"{who} broke it: {blow.what}" if blow.broke else f"{who} could not break it, {blow.tests} tests"
+            said = f"{who} broke it: {blow.what}" if blow.broke else f"{who} could not break it, {tests(blow.tests)}"
             for line in wrap(said, w - 2, 3):
                 if y < h - 1:
                     c.text(x + 2, y, line, t.text)

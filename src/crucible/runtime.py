@@ -264,7 +264,8 @@ def _describe_build(event: ArenaEvent, who: str) -> str | None:
             rows = [f"    [bold]{escape(t['node_id'])}[/]  {escape(t.get('blurb') or t['title'])}{'  (duel)' if t['is_duel'] else ''}" for t in p["plan"]["tasks"]]
             return "\n".join([f"  {who}planned {len(rows)} parts", *rows])
         case "node_status" if p["status"] not in (NodeStatus.PENDING.value, NodeStatus.MERGED.value):
-            reason = f": {escape(p['reason'])}" if p.get("reason") else ""
+            telling = p.get("reason") and p["status"] != NodeStatus.GAUNTLET.value
+            reason = f": {escape(p['reason'])}" if telling else ""
             return f"  {who}{part} {STATUS_WORDS[NodeStatus(p['status'])]}{reason}"
         case "node_tool_activity" if p["kind"] == "edit":
             return f"  {who}[dim]writes {escape(p['target'])}[/]"

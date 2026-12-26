@@ -254,7 +254,8 @@ def _engines(c: Canvas, m: int, ground: int, f: Floor, places: list) -> dict:
         for k in range(8):  # the arm, thrown forward by a shot
             tilt = -0.8 + 1.6 * swing
             c.px(round(px + face * tilt * k * 0.8), round(base - k * (1 - 0.35 * abs(tilt))), lit)
-        c.text(bx + 4, (ground * 2 - 14) // 2, GLYPHS[blow.agent], ink, attr=BOLD)
+        if c.w >= 130:  # elsewhere a tower stands there
+            c.text(bx + 4, (ground * 2 - 14) // 2, GLYPHS[blow.agent], ink, attr=BOLD)
         out[blow.agent] = (px + face * 5, base - 6)
     return out
 
@@ -299,7 +300,7 @@ def _call(c: Canvas, m: int, y: int, f: Floor, roomy: bool) -> None:
             c.text(m, y + 1, fit(f"{busy.title}: {busy.blurb}", c.w - 2 * m), T.dim)
         return
     part, blow = found
-    mended = part.status(now) in (S.MERGED, S.GAUNTLET)
+    mended = part.mended(blow, now)
     word = " REBUILT " if mended else " BREACH "
     hot = exp(-(now - blow.judged) * 3)
     x = c.text(m, y + 1, word, 0x140A2E, T.accent if mended else mix(PINK, 0xFFFFFF, hot), BOLD) + 1
