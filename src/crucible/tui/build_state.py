@@ -393,8 +393,8 @@ class BuildState:
         self._tick(now, e.agent, f"touched files that are not its own: {files}", part, False)
 
     def _on_gauntlet_attack(self, e: ArenaEvent, p: dict, now: float) -> None:
-        if not (part := self._part(e)):
-            return
+        if not (part := self._part(e)) or part.duel and part.fact.status is S.DUELING:
+            return  # what happens in a duel is shown by its cells
         blow = part.blows[-1] if part.blows and part.blows[-1].judged is None else None
         if blow is None:
             blow = Blow(max(now, part.steps[-1].at), e.agent)

@@ -655,7 +655,7 @@ class FoundryScheduler:
     async def _open(self, job: _Job, *, fresh: bool = False) -> None:
         task = job.task
         fresh = fresh or not task.worktree_path
-        job.name = task.node_id if fresh else Path(task.worktree_path).name
+        job.name = task.node_id if fresh else task.branch_name.rpartition("/")[2]
         job.path = await self._keeper.open(job.name, fresh=fresh)
         # An install may leave a lock file behind, and a turn that was cut off anything at all. Neither is the
         # fault of whoever comes next.
@@ -963,7 +963,7 @@ class FoundryScheduler:
         task.assigned_builder = outcome.winner
         self._announce_rival(task)
         task.worktree_path, task.branch_name = Path(outcome.winning_worktree).as_posix(), outcome.winning_branch
-        job.name, job.path = Path(outcome.winning_worktree).name, Path(outcome.winning_worktree)
+        job.name, job.path = outcome.winning_branch.rpartition("/")[2], Path(outcome.winning_worktree)
         job.authors.add(outcome.winner)
         task.files_changed = await self._own_files(job)
         self._save()
@@ -1042,6 +1042,11 @@ class FoundryScheduler:
         if joined and self._suite is None:
             self._suite = await self._checker.own_tests(self._keeper.integration, plan.repo)
         commits = await self._keeper.log()
+        if plan.repo.is_existing_repo:  # git does not let the user check out a branch that is open elsewhere
+            try:
+                await _see_through(self._keeper.close("integration"))
+            except WorkshopError as error:
+                log.warning("could not close the integration checkout: %s", error)
         result = report.debrief(build, suite=self._suite, commits=commits, stats=self._quota.states())
         folder = default_runs_dir() / self._run_id
         try:

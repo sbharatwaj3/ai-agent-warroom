@@ -380,7 +380,7 @@ async def test_a_reader_of_the_idea_is_not_pulled_away():
     async with app.run_test(size=(100, 30)) as pilot:
         await settle(pilot, lambda: isinstance(app.screen, RevealScreen) and app.floor().s.gate_open)
         await pilot.press("space", "space")
-        await settle(pilot, lambda: "build it" in keys_of(app))
+        await settle(pilot, lambda: "watch it being built" in keys_of(app))
         await pilot.press("enter")
         await settle(pilot, lambda: isinstance(app.screen, LaunchGateScreen))
 
@@ -456,3 +456,25 @@ async def test_a_feature_needs_a_folder_that_exists_and_words(tmp_path):
 def test_old_debriefs_still_load():
     assert BuildDebrief.model_validate(debrief().model_dump(mode="json")).final_branch == "main"
     assert AgentId.CLAUDE in state_at(5).agents
+
+
+async def test_the_demo_goes_on_with_a_build_when_asked():
+    app, desk = office()
+    debate = tui_script.script()
+
+    class Demo(PaperDesk):
+        def build_champion(self, blueprint, mode, demo=False):
+            assert demo and blueprint.codename
+            return BuildScript(script())
+
+    app.desk = Demo()
+    app.explain = False
+    async with app.run_test(size=(120, 36)) as pilot:
+        app.begin(tui_script.ScriptedSession(debate))
+        await settle(pilot, lambda: isinstance(app.screen, RevealScreen) and app.state.finished)
+        await pilot.press("space", "space")
+        await settle(pilot, lambda: "watch it being built" in keys_of(app))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, LaunchGateScreen) and app.floor().s.gate_open)
+        await pilot.press("s")
+        await settle(pilot, lambda: type(app.screen).__name__ == "HomeScreen")

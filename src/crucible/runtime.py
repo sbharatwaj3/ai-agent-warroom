@@ -168,7 +168,7 @@ class ShipSession:
         if self.debate.result is None:
             return
         going_on = {"run_id": self.debate.run_id, "last_seq": last.seq, "clock_ms": last.timestamp_ms}
-        self.build = self._make(self.debate.result.blueprint, self.debate.rules, **going_on)
+        self.build = self._make(self.debate.result.blueprint, self.debate.asked_for, **going_on)
         await self.build.run(on_event)
 
     async def inject_directive(self, text: str, hard_steer: bool) -> None:
@@ -205,9 +205,12 @@ def build_ship(
     return ShipSession(debate, build)
 
 
-def demo_ship(mode: ArenaMode, gate: asyncio.Event) -> ShipSession:
+def demo_build(blueprint: ChampionBlueprint, mode: ArenaMode) -> FoundryScheduler:
     """The demo builds for real too, in a folder the system throws away."""
-    return build_ship(demo_brief(mode), parent=Path(tempfile.mkdtemp(prefix="crucible-demo-")), mock=True, gate=gate)
+    folder = Path(tempfile.mkdtemp(prefix="crucible-demo-")) / slugify(blueprint.codename)
+    request = BuildRequest(entry_kind=PipelineEntryKind.BUILD, title=blueprint.codename, spec=blueprint_spec(blueprint), repo=folder, mode=mode,
+                           duels=["overlap"], mock=True)  # fmt: skip
+    return build_foundry(request)
 
 
 # --- without a window -------------------------------------------------------------------------------

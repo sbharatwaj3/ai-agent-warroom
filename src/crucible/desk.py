@@ -57,7 +57,7 @@ class Desk:
         return runtime.build_ship(brief, parent=self.builds(), picks=picks) if build else runtime.build_session(brief, picks=picks)
 
     def demo(self, mode: ArenaMode, gate: asyncio.Event) -> RunSession:
-        return runtime.demo_ship(mode, gate)
+        return runtime.build_session(runtime.demo_brief(mode), mock=True, gate=gate)
 
     def builds(self) -> Path:
         """Where new programs go when nobody said otherwise."""
@@ -80,8 +80,10 @@ class Desk:
         request = BuildRequest(entry_kind=kind, title=title, spec=spec, repo=repo, new=not folder, mode=mode, effort=effort)
         return runtime.build_foundry(request, picks=resolve(picks))
 
-    def build_champion(self, blueprint: ChampionBlueprint, mode: ArenaMode) -> BuildSession:
-        """The winner of a debate that is over."""
+    def build_champion(self, blueprint: ChampionBlueprint, mode: ArenaMode, demo: bool = False) -> BuildSession:
+        """The winner of a debate that is over. After the demo, the second half of the demo."""
+        if demo:
+            return runtime.demo_build(blueprint, mode)
         return self.build(PipelineEntryKind.BUILD, runtime.blueprint_spec(blueprint), picks=self.line_up(), mode=mode, effort=self.settings.effort)
 
     def past(self) -> list[RunSummary]:

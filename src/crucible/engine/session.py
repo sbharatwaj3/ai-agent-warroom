@@ -85,7 +85,7 @@ class LiveSession:
         return self._run_id
 
     @property
-    def rules(self) -> list[str]:
+    def asked_for(self) -> list[str]:
         """What the viewer asked for on the way, in their words."""
         return [directive.text for directive in self._steering.directives]
 

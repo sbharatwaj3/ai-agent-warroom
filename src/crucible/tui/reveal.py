@@ -197,7 +197,7 @@ class RevealScreen(Animated):
         if not self.settled:
             return [("any key", "name the author" if self.age < AUTHOR else "open the blueprint")]
         what = "blueprint" if self.showing_build else "build prompt"
-        out = [("Enter", "build it")] if self.app.can_build else []
+        out = [("Enter", "watch it being built" if self.state.mock else "build it")] if self.app.can_build else []
         out += [("b", what), ("c", "copy this page"), ("r", "replay the debate")]
         if self.state.graveyard():
             out.append(("g", "graveyard"))

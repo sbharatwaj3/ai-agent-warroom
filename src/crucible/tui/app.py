@@ -316,17 +316,20 @@ class WarRoomApp(App):
         build = self.state.build
         if build:
             return build.approved is not False
-        return self.can_go_home and self.state.unmasked is not None and not self.state.mock and hasattr(self.desk, "build_champion")
+        return self.can_go_home and self.state.unmasked is not None and hasattr(self.desk, "build_champion")
 
     def build_this(self) -> None:
         if self.state.build:
             self.show_build()
             return
         try:
-            session = self.desk.build_champion(ChampionBlueprint.model_validate(self.state.unmasked["blueprint"]), self.mode)
+            blueprint = ChampionBlueprint.model_validate(self.state.unmasked["blueprint"])
+            session = self.desk.build_champion(blueprint, self.mode, demo=self.state.mock)
         except Exception as error:  # no model ready, say: stay with the idea and tell why
             self.notify(f"Could not start: {error}", severity="error", markup=False)
             return
+        while len(self.screen_stack) > 1 and not isinstance(self.screen, HomeScreen):
+            self.pop_screen()  # the debate is over; the build gets a stage of its own
         self.begin(session)
 
     def maybe_debrief(self) -> None:

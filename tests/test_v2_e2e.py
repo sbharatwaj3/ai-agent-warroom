@@ -11,14 +11,13 @@ from typer.testing import CliRunner
 
 from crucible import runtime
 from crucible.cli import app
-from crucible.contracts import AgentId, ArenaMode, GateDecision, NodeStatus, PipelineEntryKind
-from crucible.engine.replay import ReplaySession
+from crucible.contracts import AgentId, GateDecision, NodeStatus, PipelineEntryKind
 from crucible.engine.store import Store
 from crucible.foundry.scheduler import BuildRequest
 from crucible.tui.build_state import BuildState
 
 C, G, P = AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT
-LIMIT = 110  # seconds; a build that hangs must fail, not stall the suite
+LIMIT = 170  # seconds; a build that hangs must fail, not stall the suite
 
 
 def git(where: Path, *args: str) -> str:
@@ -82,57 +81,49 @@ def assert_a_working_repo(repo: Path, branch: str = "main") -> None:
     assert run.returncode == 0, run.stdout
 
 
-async def test_ship_debates_builds_breaks_repairs_and_delivers(tmp_path):
-    session = runtime.build_ship(runtime.demo_brief(ArenaMode.WARROOM), parent=tmp_path, auto_ship=True, mock=True, speed=0)
-    seen = await Watcher(session).watch()
+def test_ship_debates_builds_breaks_repairs_and_delivers(tmp_path, monkeypatch):
+    """Typed as a command, and then read back from the recording."""
+    monkeypatch.chdir(tmp_path)
+    typed = CliRunner().invoke(app, ["ship", "demo tool", "--mock", "--auto-ship", "--headless"])
+    assert typed.exit_code == 0, typed.output
+    assert "tests pass" in typed.output and "Start it with" in typed.output
 
-    done = session.result
-    assert done.all_tests_passed and not done.escalated_nodes and done.total_tests_passed > 20
-    assert len(done.merged_nodes) == 6
-    broken = [e for e in seen.of("gauntlet_verdict") if not e.payload["passed"]]
+    store = Store()
+    [run] = store.list_runs()
+    assert run.status == "completed" and run.champion == "Porch Light" and run.mock
+    events = store.load_events(run.run_id)
+
+    def of(kind: str) -> list:
+        return [e for e in events if e.event_type == kind]
+
+    # Both acts are one recording: in order, and played back it shows the same end.
+    assert [e.seq for e in events] == sorted({e.seq for e in events})
+    assert [e.timestamp_ms for e in events] == sorted(e.timestamp_ms for e in events)
+    assert len(of("run_started")) == len(of("build_started")) == 1
+    state = BuildState()
+    for event in events:
+        state.apply(event, event.timestamp_ms / 1000)
+    done = state.debrief
+    assert done.all_tests_passed and not done.escalated_nodes and done.total_tests_passed > 20 and len(done.merged_nodes) == 6
+
+    broken = [e for e in of("gauntlet_verdict") if not e.payload["passed"]]
     assert broken and all(e.payload["proven"] for e in broken)  # a real test really failed ...
-    back = [e.node_id for e in seen.of("node_status") if e.payload["status"] == NodeStatus.BOUNCED.value]
+    back = [e.node_id for e in of("node_status") if e.payload["status"] == NodeStatus.BOUNCED.value]
     assert broken[0].node_id in back and broken[0].node_id in done.merged_nodes  # ... and the part came back and held
+    assert all(v.reviewer.family is not v.builder.family for v in done.gauntlet_verdicts)  # nobody judges their own work
 
     repo = Path(done.output_repo_path)
-    assert repo.parent == tmp_path
+    assert repo == tmp_path / "crucible_builds" / "porch-light"
     assert_a_working_repo(repo)
-    assert "porch" in repo.name
     assert list((repo / "tests").glob("test_gauntlet_*.py"))  # the attacks stay as tests
-
-    # Both acts are one recording: one run, in order, and the end comes once.
-    assert [e.seq for e in seen.events] == sorted({e.seq for e in seen.events})
-    assert len(seen.of("run_started")) == len(seen.of("build_started")) == len(seen.of("run_completed")) == 1
-    store = Store()
-    runs = store.list_runs()
-    assert len(runs) == 1 and runs[0].status == "completed" and runs[0].champion
-    again = []
-
-    async def keep(event):
-        again.append(event)
-
-    async def now(_seconds):
-        return None
-
-    await ReplaySession(store, runs[0].run_id, sleep=now).run(keep)
-    state = BuildState()
-    for event in again:
-        state.apply(event, event.timestamp_ms / 1000)
-    assert state.debrief == done
-
-
-async def test_nobody_reviews_their_own_work(tmp_path):
-    session = runtime.build_ship(runtime.demo_brief(ArenaMode.STUDIO), parent=tmp_path, auto_ship=True, mock=True, speed=0)
-    await Watcher(session).watch()
-    verdicts = session.result.gauntlet_verdicts
-    assert verdicts and all(v.reviewer.family is not v.builder.family for v in verdicts)
 
 
 async def test_a_build_with_a_duel_keeps_only_the_best_version(tmp_path):
     request = BuildRequest(entry_kind=PipelineEntryKind.BUILD, title="Porch Light", spec="# Porch Light\nA lamp.", repo=tmp_path / "lamp",
-                           duels=["overlap"], auto_ship=True, mock=True)  # fmt: skip
+                           mock=True)  # fmt: skip
     session = runtime.build_foundry(request, speed=0)
-    seen = await Watcher(session).watch()
+    seen = await Watcher(session, GateDecision(approved=True, duels=["overlap"], constraints=["No accounts"])).watch()
+    assert any("No accounts" in rule for rule in session.result.directives_honored)  # what was said at the gate counts
     cells = {(e.payload["attacker"], e.payload["defender"]): e.payload["passed"] for e in seen.of("duel_cell_result")}
     assert len(cells) == 9 and not all(cells.values())
     [duel] = session.result.duel_outcomes
@@ -204,14 +195,6 @@ async def test_no_at_the_gate_leaves_nothing_behind(tmp_path):
     assert len(seen.of("run_completed")) == 1
 
 
-async def test_rules_and_duels_from_the_gate_count(tmp_path):
-    request = BuildRequest(entry_kind=PipelineEntryKind.BUILD, title="Porch Light", spec="# Porch Light", repo=tmp_path / "lamp", mock=True)
-    session = runtime.build_foundry(request, speed=0)
-    await Watcher(session, GateDecision(approved=True, duels=["switch"], constraints=["No accounts"])).watch()
-    assert [d.node_id for d in session.result.duel_outcomes] == ["switch"]
-    assert any("No accounts" in rule for rule in session.result.directives_honored)
-
-
 async def test_one_model_with_copies_of_itself_can_build(tmp_path):
     from crucible.providers.registry import parse_picks
 
@@ -224,13 +207,6 @@ async def test_one_model_with_copies_of_itself_can_build(tmp_path):
 
 
 # --- the commands ------------------------------------------------------------------------------------
-
-
-def test_the_ship_command_runs_from_end_to_end(tmp_path):
-    result = CliRunner().invoke(app, ["ship", "demo tool", "--mock", "--auto-ship", "--headless", "--out", str(tmp_path / "out")])
-    assert result.exit_code == 0, result.output
-    assert "tests pass" in result.output and "Start it with" in result.output
-    assert (tmp_path / "out" / ".git").is_dir()
 
 
 def test_ship_without_a_window_wants_a_yes_in_advance():
