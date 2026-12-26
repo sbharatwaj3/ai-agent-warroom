@@ -681,7 +681,7 @@ async def test_porch_light_is_built_broken_fixed_and_works(tmp_path):
             await mock_work(tmp_path, "attack", node, 2, files=[again])
             attacks.append((tmp_path / again).read_text(encoding="utf-8"))
     assert broken == ["glow"] and len(set(attacks)) == len(attacks) and code == 0
-    done = subprocess.run([sys.executable, *PLAN.how_to_run.split()[1:]], cwd=tmp_path, capture_output=True,
+    done = subprocess.run([sys.executable, *PLAN.how_to_run.removeprefix("uv run ").split()[1:]], cwd=tmp_path, capture_output=True,
                           text=True, encoding="utf-8", timeout=30)
     assert done.returncode == 0 and "Lisbon" in done.stdout and "Leeds" in done.stdout
     lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--select", "E,F,I,B,UP",
