@@ -370,20 +370,21 @@ class BuildState:
 
     def _on_node_tool_activity(self, e: ArenaEvent, p: dict, now: float) -> None:
         part, kind, target = self._part(e), p["kind"], clean(p["target"])
+        short = target.rsplit("/", 1)[-1] if kind in ("edit", "read") else target
         if agent := self.agents.get(e.agent):
-            agent.line, agent.kind = f"{VERBS.get(kind, kind)} {target}", "tool"
+            agent.line, agent.kind = f"{VERBS.get(kind, kind)} {short}", "tool"
             if not agent.working:
                 agent.was_working, agent.state, agent.since = False, AgentVisualState.DRAFTING, now
         if part and kind == "edit":
             part.edited.append((now, target))
             if part.duel and not part.duel.winner and e.agent:
                 part.duel.edits[e.agent] = part.duel.edits.get(e.agent, 0) + 1
-                part.duel.last[e.agent] = target
+                part.duel.last[e.agent] = short
             if part.fact.status in (*WORKING, S.DUELING):
                 have = part.levels[-1][1]
                 part.levels.append((max(now, part.levels[-1][0]), have + (0.9 - have) * 0.26 if have < 0.9 else have))
         if kind in ("edit", "run"):
-            self._tick(now, e.agent, f"{VERBS[kind]} {target}", part, p.get("ok"))
+            self._tick(now, e.agent, f"{VERBS[kind]} {short}", part, p.get("ok"))
 
     def _on_scope_violation(self, e: ArenaEvent, p: dict, now: float) -> None:
         part, files = self._part(e), ", ".join(p["files"][:3])

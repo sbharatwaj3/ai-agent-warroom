@@ -97,3 +97,26 @@ molten gold from the bottom up in large block letters and cools to its final col
 resolves; the saving critic is named with the attack that did it; then everything settles into a calm reading
 view of the blueprint. Any key skips to the end. The reading view is for reading: about 90 columns, real
 headings, no motion.
+
+# The second act: four ways to make a thing
+
+The debate's rooms are about ideas; these are about making. Same palettes, new machines, one set of facts
+(`build_state.py`), and every floor is a pure function of (state, now) painted on the same half-block canvas.
+
+- **War room, the pour** (`floor_warroom.py`). The winning idea is melted down again. Metal runs through channels in the
+  floor, which are the dependency graph, into moulds. It sloshes when it is struck, throws light on the ground, cracks when a
+  test really fails, and sets as brushed steel with its maker's mark once it has joined. Only then does the next channel open.
+- **Tribunal, the cathedral** (`floor_tribunal.py`). Every part is a lancet window with its own leading, computed from its name.
+  Panes are set one by one; a stone is an attack; a proven failure is a hole with glass falling out. Joined windows are lit
+  from behind and throw their colours on the floor. The assembly is the rose window.
+- **Colosseum, the siege** (`floor_colosseum.py`). Towers of falling bricks against a setting sun, catapults for rivals, flags for what
+  has joined. The sun rises a little with every tower.
+- **Studio, the drawing board** (`floor_studio.py`). Braille ink at eight dots to the cell: an axonometric drawing with real hidden
+  lines, leaders to captions in the margins, a title block, and a red pencil for whatever is wrong.
+
+A **duel** takes over the stage in every room: three vessels fill side by side, then nine plates hold or crack, then the lanes
+of a race settle into a chart.
+
+Rules that came out of looking at it: a line that skips a column runs in a lane of its own; light is painted before anything
+else and never on words; a joined part is calm, so that the eye goes to what is still hot; what waits is drawn too, but as a
+trace.

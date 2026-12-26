@@ -52,9 +52,10 @@ def draw(c: Canvas, f: Floor) -> None:
     _floor(c, m, plinth, floor_rows, f, places)
     for part, x, y, w, h in places:
         _window(c, x, y, w, h, part, f)
-        space = w + 6
-        centre(c, x - 3, space, plinth - 2, fit(part.title, space), T.accent if f.chosen == part.id else T.text, attr=BOLD)
-        centre(c, x - 3, space, plinth - 1, fit(caption(f, part), space), status_ink(part, f.now, T))
+        side = 3 if c.w >= 130 else 1
+        space = w + 2 * side
+        centre(c, x - side, space, plinth - 2, fit(part.title, space), T.accent if f.chosen == part.id else T.text, attr=BOLD)
+        centre(c, x - side, space, plinth - 1, fit(caption(f, part), space), status_ink(part, f.now, T))
     _verdict(c, m, foot, f, roomy)
     ports = draw_crew(c, m, c.h - 4, f, T, False)
     ports = {a: (x, c.h - 4) for a, (x, _) in ports.items()}
@@ -101,11 +102,11 @@ def _places(c: Canvas, m: int, y: int, h: int, f: Floor) -> list[tuple[Part, int
 
 def _vault(c: Canvas, top: int, plinth: int, places: list) -> None:
     """Pillars between the windows, and the ribs that spring from them."""
-    edges = []
+    if not places:
+        return
+    edges = [places[0][1] - 4]
     for (_, x, _, w, _), after in zip(places, [*places[1:], None], strict=True):
         edges.append((x + w + (after[1] if after else x + w + 7)) // 2)
-    if places:
-        edges.insert(0, places[0][1] - 4)
     spring = top * 2 + 8
     for i, x in enumerate(edges):
         for py in range(spring, (plinth - 2) * 2):

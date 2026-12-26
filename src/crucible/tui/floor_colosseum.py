@@ -49,9 +49,10 @@ def draw(c: Canvas, f: Floor) -> None:
     for part, x, w, top in places:
         _tower(c, x, w, top, ground, part, f)
     for part, x, w, _ in places:
-        space = w + 7
-        centre(c, x - 3, space, ground + 1, fit(part.title, space), T.accent if f.chosen == part.id else T.text, None, BOLD)
-        centre(c, x - 3, space, ground + 2, fit(caption(f, part), space), status_ink(part, f.now, T))
+        side = 4 if c.w >= 130 else 2
+        space = w + 2 * side
+        centre(c, x - side, space, ground + 1, fit(part.title, space), T.accent if f.chosen == part.id else T.text, None, BOLD)
+        centre(c, x - side, space, ground + 2, fit(caption(f, part), space), status_ink(part, f.now, T))
     engines = _engines(c, m, ground, f, places)
     for part, x, w, top in places:
         _siege(c, x, w, top, ground, part, f, engines)

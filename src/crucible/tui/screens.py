@@ -453,7 +453,10 @@ class QuitScreen(ModalScreen):
         yield Static(id="quit")
 
     def on_mount(self) -> None:
-        self._say("Stop the run?", "The models are stopped. What has been said so far is saved, but there is no winner.", True)
+        if self.app.state.build:
+            self._say("Stop the build?", "The models are stopped. Parts that have joined are kept: `warroom resume` goes on from there.", True)
+        else:
+            self._say("Stop the run?", "The models are stopped. What has been said so far is saved, but there is no winner.", True)
 
     def _say(self, head: str, body: str, ask: bool) -> None:
         t = THEMES[self.app.mode]

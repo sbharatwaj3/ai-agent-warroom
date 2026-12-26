@@ -92,6 +92,37 @@ def ago(blow: Blow, now: float) -> float | None:
     return now - blow.judged if blow.judged is not None and blow.judged <= now else None
 
 
+def supports(f: Floor, part: Part) -> list[str]:
+    """What a part stands on directly: without what one of its other supports already stands on."""
+
+    def under(node: str, seen: set[str]) -> set[str]:
+        for d in f.s.parts[node].depends_on:
+            if d in f.s.parts and d not in seen:
+                seen.add(d)
+                under(d, seen)
+        return seen
+
+    sources = [d for d in part.depends_on if d in f.s.parts and d != part.id]
+    covered = set().union(*(under(d, set()) for d in sources)) if sources else set()
+    return [d for d in sources if d not in covered] or sources
+
+
+def route(start: tuple[int, int], end: tuple[int, int], bend: int, lane: int | None = None, out: int = 2) -> list[tuple[int, int]]:
+    """The pixels of a line with square corners that turns just before its end. One that has to pass other columns
+    takes the `lane` (a pixel row) below them, so that it never seems to run into something it skips."""
+    (x0, y0), (x1, y1) = start, end
+    turns = [(x0, y0), (bend, y0), (bend, y1), (x1, y1)]
+    if lane is not None:
+        turns = [(x0, y0), (x0 + out, y0), (x0 + out, lane), (bend, lane), (bend, y1), (x1, y1)]
+    path = []
+    for (ax, ay), (bx, by) in zip(turns, turns[1:], strict=False):
+        dx, dy = (bx > ax) - (bx < ax), (by > ay) - (by < ay)
+        while (ax, ay) != (bx, by):
+            path.append((ax, ay))
+            ax, ay = (ax + dx, ay) if ax != bx else (ax, ay + dy)
+    return path
+
+
 BEAT = 1.35  # seconds between two strikes of an attack
 FLIGHT = 0.6  # of which a strike is in the air
 

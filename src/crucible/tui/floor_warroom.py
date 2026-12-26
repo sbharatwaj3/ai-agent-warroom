@@ -24,10 +24,12 @@ from .factory_canvas import (
     embers,
     light,
     noise,
+    route,
     seed,
     sparks,
     status_ink,
     strikes,
+    supports,
     title_row,
 )
 from .icons import draw_emblem
@@ -249,6 +251,7 @@ def _channels(c: Canvas, m: int, y: int, h: int, f: Floor, boxes: dict, roomy: b
     now = f.now
     pot = 20 if roomy else 9
     high = min(h, 12 if roomy else 7)
+    gap = 9 if roomy else 5
     top = y + (h - high) // 2
     started = f.s.work_at if f.s.work_at is not None else now
     left = 1 - 0.55 * (f.s.counts(now)[0] / max(1, len(f.s.parts)))
@@ -259,7 +262,7 @@ def _channels(c: Canvas, m: int, y: int, h: int, f: Floor, boxes: dict, roomy: b
         sources = [d for d in part.depends_on if d in boxes]
         if not sources:
             runs.append((m + pot - 2, top + high // 2, part, now - started))
-        for d in _needed(f, part, sources):
+        for d in supports(f, part) if sources else ():
             bx, by, bw, bh = boxes[d]
             joined = f.s.parts[d].joined(now)
             runs.append((bx + bw, by + bh // 2, part, -1.0 if joined is None else joined - 0.8))
@@ -269,29 +272,12 @@ def _channels(c: Canvas, m: int, y: int, h: int, f: Floor, boxes: dict, roomy: b
         k = entries.get(part.id, 0)
         entries[part.id] = k + 1
         end = (ty + 1) * 2 + max(1, (th - 2)) + (k % 2)
-        _run(c, sx, sy * 2 + 1, tx, end, age, now, seed(part) % 3)
+        skips = tx - sx > gap + 2
+        lane = (y + h) * 2 - 3 if skips else None
+        _run(c, route((sx, sy * 2 + 1), (tx, end), tx - 3 - seed(part) % 3, lane), age, now)
 
 
-def _needed(f: Floor, part: Part, sources: list[str]) -> list[str]:
-    """Without the ones that another source already stands on: the picture stays a tree where it can."""
-
-    def under(node: str, seen: set[str]) -> set[str]:
-        for d in f.s.parts[node].depends_on:
-            if d in f.s.parts and d not in seen:
-                seen.add(d)
-                under(d, seen)
-        return seen
-
-    covered = set().union(*(under(d, set()) for d in sources)) if sources else set()
-    return [d for d in sources if d not in covered]
-
-
-def _run(c: Canvas, x0: int, y0: int, x1: int, y1: int, age: float, now: float, lane: int) -> None:
-    bend = x1 - 3 - lane
-    path = [(x, y0) for x in range(x0, bend)]
-    step = 1 if y1 >= y0 else -1
-    path += [(bend, y) for y in range(y0, y1, step)]
-    path += [(x, y1) for x in range(bend, x1)]
+def _run(c: Canvas, path: list[tuple[int, int]], age: float, now: float) -> None:
     front = len(path) * ease(age / FLOW) if age > 0 else 0
     for i, (x, y) in enumerate(path):
         if i < front:

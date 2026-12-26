@@ -23,6 +23,7 @@ TAGLINE = "Several AIs argue about your question until one idea is left."
 MENU = (
     ("a", "Ask a question", "Write a prompt, choose who debates it, and watch."),
     ("d", "Watch the demo", "A few minutes, step by step. Free, and no AI is used."),
+    ("b", "Build something", "From a plan you have, or something new in a project of yours. Built and tested."),
     ("w", "How it works", "The whole thing on five short pages."),
     ("m", "My models", "Which AIs are ready on this computer, and how to add one."),
     ("p", "Past debates", "Watch an old one again."),
@@ -97,7 +98,7 @@ class HomeScreen(Animated):
         super().on_mount()
         desk = self.app.desk
         if not desk.settings.seen_home:  # somebody new: point at the demo
-            self.home.chosen = 1
+            self.home.chosen = [key for key, _, _ in MENU].index("d")
             desk.settings.seen_home = True
             desk.save()
         self.home.focus()
@@ -122,6 +123,8 @@ class HomeScreen(Animated):
         self.home.chosen = [k for k, _, _ in MENU].index(key)
         if key == "a":
             self.app.ask()
+        elif key == "b":
+            self.app.order()
         elif key == "d":
             self.app.play_demo()
         else:
