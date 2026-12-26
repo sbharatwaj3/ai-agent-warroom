@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 
 from . import runtime, settings
-from .contracts import AgentId, ArenaMode, IdeationBrief, ProviderHealth, RunSession
+from .contracts import (
+    AgentId,
+    ArenaMode,
+    BuildSession,
+    ChampionBlueprint,
+    IdeationBrief,
+    PipelineEntryKind,
+    ProviderHealth,
+    RunSession,
+)
 from .engine.replay import ReplaySession
-from .engine.store import RunSummary, Store
+from .engine.store import RunSummary, Store, default_runs_dir
+from .foundry.checkpoints import Checkpoints
+from .foundry.scheduler import BuildRequest
 from .prompts import TemplateCompiler
-from .providers.catalog import ModelOption, models
+from .providers.catalog import ModelOption, model_label, models
 from .providers.registry import PROVIDERS, Pick, build_providers, installed, resolve, run_doctor
 from .settings import Settings
 
@@ -41,11 +53,39 @@ class Desk:
         """The exact text of round 1."""
         return TemplateCompiler().diverge(brief, [])
 
-    def start(self, brief: IdeationBrief, picks: Sequence[Pick]) -> RunSession:
-        return runtime.build_session(brief, picks=resolve(picks))  # somebody may be faster than the model lists
+    def start(self, brief: IdeationBrief, picks: Sequence[Pick], build: bool = False) -> RunSession:
+        picks = resolve(picks)  # somebody may be faster than the model lists
+        return runtime.build_ship(brief, parent=self.builds(), picks=picks) if build else runtime.build_session(brief, picks=picks)
 
     def demo(self, mode: ArenaMode, gate: asyncio.Event) -> RunSession:
         return runtime.build_session(runtime.demo_brief(mode), mock=True, gate=gate)
+
+    def builds(self) -> Path:
+        """Where new programs go when nobody said otherwise."""
+        return default_runs_dir() / "builds"
+
+    def line_up(self) -> list[Pick]:
+        """Who took part last time, without those that are gone. ValueError if nobody is left."""
+        chosen = self.settings
+        here = [f for f in self.installed() if f not in chosen.off]
+        if not here:
+            raise ValueError("no model is ready. Open My models to see how to add one.")
+        return resolve([Pick(f, chosen.models.get(f), model_label(chosen.models.get(f))) for f in here])
+
+    def build(
+        self, kind: PipelineEntryKind, spec: str, *, folder: str = "", picks: Sequence[Pick], mode: ArenaMode, effort: str = "high"
+    ) -> BuildSession:
+        """A program from a plan, or with `folder` something new in the project that lives there."""
+        title = runtime.title_of(spec)
+        repo = Path(folder) if folder else runtime.free_folder(self.builds(), title)
+        request = BuildRequest(entry_kind=kind, title=title, spec=spec, repo=repo, new=not folder, mode=mode, effort=effort)
+        return runtime.build_foundry(request, picks=resolve(picks))
+
+    def build_champion(self, blueprint: ChampionBlueprint, mode: ArenaMode, demo: bool = False) -> BuildSession:
+        """The winner of a debate that is over. After the demo, the second half of the demo."""
+        if demo:
+            return runtime.demo_build(blueprint, mode)
+        return self.build(PipelineEntryKind.BUILD, runtime.blueprint_spec(blueprint), picks=self.line_up(), mode=mode, effort=self.settings.effort)
 
     def past(self) -> list[RunSummary]:
         store = Store()
@@ -53,6 +93,17 @@ class Desk:
             return store.list_runs()
         finally:
             store.close()
+
+    def unfinished(self) -> set[str]:
+        """Builds that can be gone on with."""
+        store = Store()
+        try:
+            return set(Checkpoints(store).unfinished())
+        finally:
+            store.close()
+
+    def resume(self, run_id: str) -> BuildSession:
+        return runtime.resume_foundry(run_id, picks=self.line_up)
 
     def replay(self, run_id: str) -> RunSession:
         return ReplaySession(Store(), run_id)

@@ -10,6 +10,9 @@ import asyncio
 import random
 import re
 import textwrap
+from collections.abc import AsyncIterator, Sequence
+from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import TypeVar
 
 from pydantic import BaseModel
@@ -33,11 +36,16 @@ from crucible.contracts import (
     RedTeamResponse,
     RulingDraft,
     SlotScores,
+    WorkspaceTurnResult,
     find_attack_markers,
     find_concept_slots,
     find_doomed_slot,
+    find_files,
+    find_work,
 )
 
+from . import mock_project
+from .base import short_command
 from .mock_content import (
     ATTACKS,
     CONCEPTS,
@@ -62,6 +70,15 @@ _DURATION = {
     "CrossExamResponse": 9,
     "FinalsVoteResponse": 9,
     "ChampionSynthesisResponse": 13,
+    # The second act. The longest chain of a build is about 75, and real test runs come on top.
+    "PlanDraft": 9,
+    "contracts": 7,
+    "build": 11,
+    "fix": 7,
+    "attack": 7,
+    "duel_attack": 7,
+    "triage": 7,
+    "integrate": 9,
 }
 _PACE = {AgentId.CLAUDE: (1.0, 0.02), AgentId.GEMINI: (0.9, 0.08), AgentId.GPT: (0.95, 0.14)}  # length, lead-in
 _WRITING = {
@@ -114,6 +131,36 @@ def _directives(prompt: str) -> list[str]:
 def _draft(name: str, **changes: str) -> ConceptDraft:
     data = {k: CONCEPTS[name][k] for k in ConceptDraft.model_fields if k != "codename"}
     return ConceptDraft(codename=name, **{**data, **changes})
+
+
+def _chosen(script: dict[str, str], asked: list[str], node: str, root: Path) -> dict[str, str]:
+    """What the script has for the files somebody asked for, and nothing else. Harmless filler for the rest."""
+    name, home = node.replace("-", "_"), root.resolve()
+    asked = [glob for glob in asked if (home / glob.replace("*", "x")).resolve().is_relative_to(home)]
+    found = {path: text for path, text in script.items() if any(fnmatchcase(path, glob) for glob in asked)}
+    if not found:
+        paths = [re.sub(r"\*+", name, glob) for glob in asked]
+        paths = [path if Path(path).suffix else f"{path.rstrip('/')}.py" for path in paths]
+        paths = paths[:1] if "" in script else paths  # an attack is one file, under the name the prompt gives it
+        for path in paths:
+            old = (root / path).read_text(encoding="utf-8") if (root / path).is_file() else ""
+            found[path] = script.get("") or old + mock_project.filler(path)
+    return found
+
+
+def _growing(text: str) -> list[str]:
+    """A file as it comes into being, in at most four steps."""
+    blocks = text.rstrip("\n").split("\n\n")
+    cuts = sorted({round(len(blocks) * i / 4) for i in range(1, 5)} - {0})
+    return [*("\n\n".join(blocks[:cut]) + "\n" for cut in cuts[:-1]), text]
+
+
+def _to_read(prompt: str, asked: list[str], root: Path, writing: dict[str, str]) -> list[str]:
+    """What a builder would look at first: the test that failed, or else the code it builds on."""
+    named = dict.fromkeys(re.findall(r"tests/[\w./-]+\.py", prompt))
+    failing = [path for path in named if path not in asked and (root / path).is_file()]
+    code = sorted(p.relative_to(root).as_posix() for p in root.glob("*/*.py")) if not failing else []
+    return [*failing, *(p for p in code if p.startswith(("porch_light/", "quiet_hours/")) and p not in writing)][:2]
 
 
 class MockProvider:
@@ -178,16 +225,92 @@ class MockProvider:
             say(text)
         state(AgentVisualState.DONE, "done")
 
+        async for event_type, fields in self._paced(kind, steps, rng):
+            await on_event(ArenaEvent(timestamp_ms=0, event_type=event_type, agent=self.agent_id, **fields))
+
+    async def _paced(self, kind: str, steps: list, rng: random.Random) -> AsyncIterator:
+        """The steps of a turn, each when its moment has come."""
         length, lead = _PACE[self.part]
         total = _DURATION[kind] * length * rng.uniform(0.96, 1.0)
         weights = [rng.uniform(0.5, 1.5) for _ in steps]
         scale = total * (1 - lead) / sum(weights)
-        for i, ((event_type, fields), weight) in enumerate(zip(steps, weights, strict=True)):
+        for i, (step, weight) in enumerate(zip(steps, weights, strict=True)):
             delay = weight * scale + (total * lead if i == 0 else 0)
             await self._sleep(delay / self.speed if self.speed > 0 else 0)
             if self.gate:
                 await self.gate.wait()
+            yield step
+
+    async def invoke_workspace(
+        self,
+        *,
+        cwd: str,
+        prompt: str,
+        owned_globs: list[str],
+        max_turns: int,
+        timeout_seconds: int,
+        on_event: EventCallback,
+        effort: str = "high",
+        commands: Sequence[list[str]] = (),
+    ) -> WorkspaceTurnResult:
+        """Writes the files the prompt asks for, for real. The test runs it reports are only shown, not made:
+        whoever wants to know runs the tests, as with the real CLIs."""
+        root = Path(cwd)
+        kind, node, attempt = find_work(prompt) or ("build", "part", 1)
+        asked = find_files(prompt) or owned_globs
+        feat = any("quiet" in glob for glob in asked) or (root / "quiet_hours").is_dir()
+        script, thought, summary = mock_project.work(kind, node, attempt, self.part, feat)
+        files = _chosen(script, asked, node, root)
+        rng = random.Random(f"{self.seed}:{self.agent_id.value}:{kind}:{node}:{attempt}")
+        test_run = short_command(" ".join(commands[0]).replace("\\", "/") if commands else "python -m pytest -q", root)
+        result = WorkspaceTurnResult(agent=self.agent_id, ok=True, summary=summary)
+        steps: list[tuple[str, dict, tuple[Path, str] | None]] = []
+
+        def state(visual: AgentVisualState) -> None:
+            steps.append(("agent_state", {"visual_state": visual, "summary": visual.value.lower()}, None))
+
+        def did(activity: str, target: str, ok: bool | None, write: tuple[Path, str] | None = None) -> None:
+            words = {"edit": "changed", "run": "ran", "read": "read"}[activity]
+            steps.append(("node_tool_activity", {"summary": f"{words} {target}", "payload": {
+                "kind": activity, "target": target, "ok": ok}}, write))
+
+        def run(ok: bool) -> None:
+            did("run", test_run, None)
+            did("run", test_run, ok)
+            result.commands_run.append(test_run)
+
+        state(AgentVisualState.THINKING)
+        steps.extend(("agent_stream_chunk", {"detail": piece}, None) for piece in textwrap.wrap(thought, 200))
+        attacking = kind in ("attack", "duel_attack")
+        for path in _to_read(prompt, asked, root, files if attacking else {}):
+            did("read", path, True)
+        state(AgentVisualState.ATTACKING if attacking else AgentVisualState.DRAFTING)
+        for i, (path, text) in enumerate(files.items()):
+            for piece in [text] if (root / path).exists() else _growing(text):
+                did("edit", path, True, (root / path, piece))
+            if kind == "build" and i == 0 and len(files) > 1:
+                run(False)  # the tests come first, and there is nothing yet that could pass them
+        if not attacking:
+            run(True)
+        steps.extend(("agent_stream_chunk", {"detail": piece}, None) for piece in textwrap.wrap(summary, 200))
+        state(AgentVisualState.DONE)
+
+        started = asyncio.get_running_loop().time()
+        async for event_type, fields, write in self._paced(kind, steps, rng):
+            if write:
+                path, text = write
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8", newline="\n")
             await on_event(ArenaEvent(timestamp_ms=0, event_type=event_type, agent=self.agent_id, **fields))
+        result.files_touched = list(files)
+        result.duration_ms = max(1, round((asyncio.get_running_loop().time() - started) * 1000))
+        return result
+
+    def _PlanDraft(self, prompt, rng):
+        work = find_work(prompt)
+        feat = (work and work[1] == "feat") or re.search(r"\bexisting (?:\w+ )?repositor", prompt, re.I)
+        plan = mock_project.FEAT_PLAN if feat else mock_project.PLAN
+        return plan.model_copy(deep=True), [plan.summary, *(f"{p.title}: {p.blurb}" for p in plan.parts)]
 
     # One method per response model, named after it. Each returns (answer, text to stream while writing).
 

@@ -15,6 +15,7 @@ from crucible.contracts import (
     AgentId,
     ArenaEvent,
     ArenaMode,
+    ChampionBlueprint,
     IdeationBrief,
     ReplayPort,
     RoundKind,
@@ -22,7 +23,13 @@ from crucible.contracts import (
 )
 
 from .ask import AskScreen
+from .build_state import BuildState
+from .debrief_screen import DebriefScreen
+from .factory_canvas import Floor
+from .floor import FloorScreen
 from .home import HomeScreen
+from .launch_gate import LaunchGateScreen
+from .order import OrderScreen
 from .reel import Reel
 from .reveal import RevealScreen
 from .screens import ArenaScreen, QuitScreen
@@ -38,6 +45,7 @@ if TYPE_CHECKING:
 CARD_TIME = 9.0  # seconds a round's card stays by itself
 PROMPT_TIME = 12.0  # seconds the prompt stays once a model has read it back
 PROMPT_LIMIT = 60.0  # and at most, if none does
+ADMIRE = 4.0  # seconds the finished floor stays before the result opens
 
 
 def _textual_theme(mode: ArenaMode) -> TextualTheme:
@@ -98,6 +106,7 @@ class WarRoomApp(App):
         self._run: asyncio.Task | None = None
         self._stop: asyncio.Task | None = None
         self._reel_run: Worker | None = None
+        self._debriefed = False  # the result has been opened by itself once
 
     # --- what the screens ask ---------------------------------------------------------------------
 
@@ -123,10 +132,18 @@ class WarRoomApp(App):
 
     def view(self) -> View:
         port = self.replay
-        words = "" if port is None else "replay paused" if port.paused else f"replay {port.speed:g}×"
+        return View(self.state, self.now, self.state.elapsed_ms(self.clock(), live=port is None), self._replay_words())
+
+    def _replay_words(self) -> str:
+        port = self.replay
         if self.frozen:
-            words = "frozen"
-        return View(self.state, self.now, self.state.elapsed_ms(self.clock(), live=port is None), words)
+            return "frozen"
+        return "" if port is None else "replay paused" if port.paused else f"replay {port.speed:g}×"
+
+    def floor(self) -> Floor:
+        """The second act as it is now, for whoever draws it."""
+        build = self.state.build or BuildState()
+        return Floor(build, self.now, build.elapsed_ms(self.clock(), live=self.replay is None), self._replay_words())
 
     # --- life of a run ----------------------------------------------------------------------------
 
@@ -147,6 +164,10 @@ class WarRoomApp(App):
         self.look_for_models()
         self.push_screen(AskScreen())
 
+    def order(self) -> None:
+        self.look_for_models()
+        self.push_screen(OrderScreen())
+
     def leave_ask(self) -> None:
         self.pop_screen()
 
@@ -156,15 +177,15 @@ class WarRoomApp(App):
         gate.set()
         self.begin(self.desk.demo(self.mode, gate), gate)
 
-    def start(self, brief: IdeationBrief, picks: Sequence[Pick]) -> None:
+    def start(self, brief: IdeationBrief, picks: Sequence[Pick], build: bool = False) -> None:
         """Whatever the desk raises is for the caller to show."""
-        self.begin(self.desk.start(brief, picks))
+        self.begin(self.desk.start(brief, picks, build=True) if build else self.desk.start(brief, picks))
 
     def begin(self, session: RunSession, gate: asyncio.Event | None = None) -> None:
         self.session, self.gate = session, gate
         self.state = self._live = ArenaState()
         self.events, self.reel, self.reveal_waits, self._stop = [], None, False, None
-        self.holding = self.showing_prompt = False
+        self.holding = self.showing_prompt = self._debriefed = False
         self._card_gone = -1.0
         self.set_mode(session.mode)
         self.push_screen(ArenaScreen())
@@ -260,8 +281,66 @@ class WarRoomApp(App):
                 self.show_reveal()
         elif event.event_type == "run_error" and not state.fatal:
             self.notify(event.summary, severity="warning", markup=False)
+        elif state.build:
+            self._follow_build(event, state)
         if wake := getattr(self.screen, "wake", None):
             wake()
+
+    # --- the second act ---------------------------------------------------------------------------
+
+    def _follow_build(self, event: ArenaEvent, state: ArenaState) -> None:
+        """Move on when the build does. Whoever is still reading the winning idea is only told."""
+        kind, build = event.event_type, state.build
+        reading = isinstance(self.screen, RevealScreen)
+        if kind == "build_started" and not state.unmasked:
+            self.show_build()
+        elif kind == "gate_decided" and not event.payload["approved"]:
+            if state.unmasked:
+                self.show_reveal(again=True)
+            else:
+                self.run_worker(self.go_home() if self.desk else self.leave(), exit_on_error=False)
+        elif kind == "node_status" and build.approved is not False and not isinstance(self.screen, FloorScreen):
+            if not reading and isinstance(self.screen, (LaunchGateScreen, ArenaScreen)) or reading and self.replay:
+                self.show_build()
+            elif reading and build.work_at == build.last_at:
+                self.notify("The build has started. Enter shows it.", markup=False)
+
+    def show_build(self) -> None:
+        """The gate while there is something to decide, the floor afterwards."""
+        self.back_to_arena()
+        self.push_screen(FloorScreen() if self.state.build and self.state.build.active else LaunchGateScreen())
+
+    @property
+    def can_build(self) -> bool:
+        """The idea on show can go on to be built, or already is."""
+        build = self.state.build
+        if build:
+            return build.approved is not False
+        return self.can_go_home and self.state.unmasked is not None and hasattr(self.desk, "build_champion")
+
+    def build_this(self) -> None:
+        if self.state.build:
+            self.show_build()
+            return
+        try:
+            blueprint = ChampionBlueprint.model_validate(self.state.unmasked["blueprint"])
+            session = self.desk.build_champion(blueprint, self.mode, demo=self.state.mock)
+        except Exception as error:  # no model ready, say: stay with the idea and tell why
+            self.notify(f"Could not start: {error}", severity="error", markup=False)
+            return
+        while len(self.screen_stack) > 1 and not isinstance(self.screen, HomeScreen):
+            self.pop_screen()  # the debate is over; the build gets a stage of its own
+        self.begin(session)
+
+    def maybe_debrief(self) -> None:
+        """Once, by itself, when the last part has been seen to join."""
+        build = self.state.build
+        if build and build.debrief and not self._debriefed and self.now >= build.done_at + ADMIRE:
+            self._debriefed = True
+            self.show_debrief()
+
+    def show_debrief(self) -> None:
+        self.push_screen(DebriefScreen(self.state.build, self.now))
 
     # --- the explaining layer ---------------------------------------------------------------------
 
@@ -269,7 +348,7 @@ class WarRoomApp(App):
     def overlay(self) -> str:
         """What lies over the room: "prompt", "card" or nothing."""
         s, now = self.state, self.clock()
-        if s.fatal or not s.brief:
+        if s.fatal or not s.brief or s.build:
             return ""
         if self.showing_prompt:
             return "prompt"
@@ -318,6 +397,10 @@ class WarRoomApp(App):
             if restage := getattr(screen, "restage", None):
                 restage()
 
+    def next_mode(self) -> None:
+        modes = list(ArenaMode)
+        self.set_mode(modes[(modes.index(self.mode) + 1) % len(modes)])
+
     def tick(self) -> None:
         """Draw the current moment now (tests and captures; the timers do this on their own)."""
         self.screen.tick()
@@ -344,6 +427,7 @@ class WarRoomApp(App):
             self._reel_run.cancel()
         self.back_to_arena()
         self.state = ArenaState()
+        self._debriefed = False
         self.reel = Reel(list(self.events), self.mode)
         self._reel_run = self.run_worker(self.reel.run(self._reel_sink), group="reel", exit_on_error=False)
         self.tick()

@@ -513,8 +513,8 @@ SEARCHES: dict[AgentId, dict[str, list[tuple[str, str]]]] = {
 
 PREFERENCES: dict[AgentId, list[str]] = {
     C: ["Same Supper", "Porch Light", "Loose Ends", "Question Jar", "Orbit", "Window Seat"],
-    G: ["Same Supper", "Porch Light", "Loose Ends", "Window Seat", "Question Jar", "Orbit"],
-    P: ["Loose Ends", "Same Supper", "Porch Light", "Orbit", "Question Jar", "Window Seat"],
+    G: ["Porch Light", "Same Supper", "Loose Ends", "Window Seat", "Question Jar", "Orbit"],
+    P: ["Porch Light", "Loose Ends", "Same Supper", "Orbit", "Question Jar", "Window Seat"],
 }
 WEAK = ("Question Jar", "Window Seat", "Orbit")  # what each author kills unless told otherwise
 

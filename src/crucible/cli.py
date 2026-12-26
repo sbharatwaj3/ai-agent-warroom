@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -13,13 +14,14 @@ from rich.console import Console
 from rich.table import Column, Table
 
 from . import runtime, settings
-from .contracts import AGENT_NAMES, ArenaMode, IdeationBrief
+from .contracts import AGENT_NAMES, ArenaMode, BuildSession, IdeationBrief, PipelineEntryKind
 from .engine.replay import ReplaySession
 from .engine.store import Store, default_runs_dir, export_run
 from .engine.tournament import CrucibleEngine
+from .foundry.scheduler import BuildRequest
 from .providers import registry
 from .providers.catalog import model_label
-from .providers.registry import build_providers, run_doctor
+from .providers.registry import build_providers, run_doctor, run_write_check
 
 app = typer.Typer(
     help="Several AIs argue about your question until one idea is left. Type just `warroom` to start.",
@@ -28,6 +30,18 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 RunId = Annotated[str, typer.Argument(help="Run id, a unique prefix of one, or 'latest'.")]
+Models = Annotated[
+    str | None,
+    typer.Option("--models", "-m", help="Who takes part: claude,gemini or claude=opus,claude=haiku. One works with copies of itself."),
+]
+Room = Annotated[ArenaMode, typer.Option(help="Which room to watch it in.")]
+Effort = Annotated[str, typer.Option(help="standard, high or max.")]
+Duels = Annotated[list[str] | None, typer.Option("--duel", help="A part that all models build, and the best one stays. Repeatable.")]
+Rules = Annotated[list[str] | None, typer.Option("--constraint", "-c", help="Must hold. Repeatable.")]
+Timeout = Annotated[int, typer.Option(min=60, help="Seconds each model gets for one piece of work.")]
+Headless = Annotated[bool, typer.Option("--headless", help="No window: progress to stderr, the result to stdout.")]
+Mock = Annotated[bool, typer.Option("--mock", help="Scripted models, but real files, git and tests. Free.")]
+Speed = Annotated[float, typer.Option(min=0, help="Pace of a mock run; 0 is instant.")]
 
 
 def build_brief(topic: str, *, constraint: list[str], kill: list[str], **fields) -> IdeationBrief:
@@ -72,11 +86,20 @@ def _find_run(store: Store, run_id: str) -> str:
 
 
 @app.command()
-def doctor() -> None:
+def doctor(
+    write_check: Annotated[bool, typer.Option("--write-check", help="Also let each one change a file in a throwaway folder.")] = False,
+) -> None:
     """Check which models are installed, signed in and answering."""
     console = Console()
     with console.status("Asking each model for a one-word answer"):
         report = asyncio.run(run_doctor(build_providers()))
+    if write_check:
+        able = {h.agent for h in report if h.ok}
+        with console.status("Letting each of them change a file in a throwaway folder"):
+            written = asyncio.run(run_write_check({a: p for a, p in build_providers().items() if a in able}))
+        for h in report:
+            if w := next((w for w in written if w.agent == h.agent), None):
+                h.ok, h.error, h.fix = w.ok, w.error, w.fix
     table = Table("Model", "Status", "Time", "Binary", box=None, pad_edge=False)
     for h in report:
         status = "[green]ready[/]" if h.ok else "[red]not ready[/]"
@@ -231,6 +254,155 @@ def export(
         typer.echo(f"{e} Start a new one with `warroom run`.", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"Saved to {folder}")
+
+
+# --- the second act: from an idea to a program ------------------------------------------------------
+
+
+@app.command()
+def ship(
+    topic: Annotated[str, typer.Argument(help="What the program should be about.")],
+    domain: Annotated[str, typer.Option(help="Field the idea lives in.")] = "general",
+    constraint: Rules = None,
+    kill: Annotated[list[str] | None, typer.Option("--kill", "-k", help="Forbidden pattern. Repeatable.")] = None,
+    models: Models = None,
+    mode: Room = ArenaMode.WARROOM,
+    duel: Duels = None,
+    out: Annotated[Path | None, typer.Option(help="Folder of the new project. Normally ./crucible_builds/<name>.")] = None,
+    auto_ship: Annotated[bool, typer.Option("--auto-ship", help="Build the winner without asking first.")] = False,
+    effort: Effort = "high",
+    no_web: Annotated[bool, typer.Option("--no-web", help="Turn off live web research.")] = False,
+    headless: Headless = False,
+    mock: Mock = False,
+    speed: Speed = 1.0,
+) -> None:
+    """Debate a question, then build the winning idea and test it."""
+    window = sys.stdout.isatty() and not headless
+    if not window and not auto_ship:
+        typer.echo("Without a window nobody can say yes to the plan. Add --auto-ship to build it without asking.", err=True)
+        raise typer.Exit(2)
+    try:
+        brief = build_brief(topic, constraint=constraint or [], kill=kill or [], domain=domain, mode=mode, effort=effort, web_research=not no_web)
+    except ValidationError as e:
+        typer.echo(f"{e.errors()[0]['loc'][0]}: {e.errors()[0]['msg']}", err=True)
+        raise typer.Exit(2) from None
+    picks = _picks(models, mock)
+    if mock:
+        typer.echo("The demo is scripted: it answers its own question, not yours.", err=True)
+        brief = runtime.demo_brief(mode)
+    _play(
+        runtime.build_ship(brief, out=out, parent=Path.cwd() / "crucible_builds", picks=picks, duels=duel or [], auto_ship=auto_ship,
+                           mock=mock, speed=speed if window else 0 if mock else 1),
+        window,
+    )  # fmt: skip
+
+
+@app.command()
+def build(
+    spec: Annotated[Path, typer.Argument(help="A plan, a specification or a blueprint, as a text file.", exists=True, dir_okay=False)],
+    constraint: Rules = None,
+    models: Models = None,
+    mode: Room = ArenaMode.WARROOM,
+    duel: Duels = None,
+    out: Annotated[Path | None, typer.Option(help="Folder of the new project. Normally ./crucible_builds/<name>.")] = None,
+    effort: Effort = "high",
+    timeout: Timeout = 1200,
+    headless: Headless = False,
+    mock: Mock = False,
+    speed: Speed = 1.0,
+) -> None:
+    """Build a program from a plan you already have."""
+    text = spec.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        typer.echo(f"{spec} is empty.", err=True)
+        raise typer.Exit(2)
+    title = runtime.title_of(text)
+    _build(
+        BuildRequest(entry_kind=PipelineEntryKind.BUILD, title=title, spec=text, mode=mode, effort=effort, mock=mock, timeout_seconds=timeout,
+                     repo=(out or runtime.free_folder(Path.cwd() / "crucible_builds", title)).resolve(), duels=duel or [], constraints=constraint or []),
+        models, headless, speed,
+    )  # fmt: skip
+
+
+@app.command()
+def feat(
+    feature: Annotated[str, typer.Argument(help="What should be new.")],
+    repo: Annotated[Path, typer.Option(help="Any folder of the project.", exists=True, file_okay=False)] = Path("."),
+    branch: Annotated[str | None, typer.Option(help="Name of the new branch. Normally crucible/<name>.")] = None,
+    constraint: Rules = None,
+    models: Models = None,
+    mode: Room = ArenaMode.WARROOM,
+    duel: Duels = None,
+    effort: Effort = "high",
+    timeout: Timeout = 1200,
+    headless: Headless = False,
+    mock: Mock = False,
+    speed: Speed = 1.0,
+) -> None:
+    """Add something to an existing project, on a branch of its own. Your files stay as they are."""
+    if not feature.strip():
+        typer.echo("Say what should be new.", err=True)
+        raise typer.Exit(2)
+    _build(
+        BuildRequest(entry_kind=PipelineEntryKind.FEAT, title=runtime.title_of(feature), spec=feature, repo=repo.resolve(), new=False, branch=branch,
+                     mode=mode, effort=effort, mock=mock, timeout_seconds=timeout, duels=duel or [], constraints=constraint or []),
+        models, headless, speed,
+    )  # fmt: skip
+
+
+@app.command()
+def resume(
+    run_id: RunId = "latest",
+    models: Models = None,
+    mode: Annotated[ArenaMode | None, typer.Option(help="Watch it in another room.")] = None,
+    headless: Headless = False,
+    mock: Annotated[bool, typer.Option("--mock", help="Not needed: a demo is always gone on with as a demo.")] = False,
+    speed: Speed = 1.0,
+) -> None:
+    """Go on with a build that was stopped, or try again what it could not finish."""
+    window = sys.stdout.isatty() and not headless
+    try:
+        session = runtime.resume_foundry(run_id, picks=lambda: _picks(models, False), mode=mode, speed=speed if window else 0)
+    except LookupError as e:
+        typer.echo(f"{e} See `warroom history`.", err=True)
+        raise typer.Exit(1) from None
+    _play(session, window)
+
+
+def _build(request: BuildRequest, models: str | None, headless: bool, speed: float) -> None:
+    window = sys.stdout.isatty() and not headless
+    request = replace(request, auto_ship=not window)  # typed without a window, the command itself is the yes
+    _play(runtime.build_foundry(request, picks=_picks(models, request.mock), speed=speed if window else 0 if request.mock else 1), window)
+
+
+def _play(session: BuildSession, window: bool) -> None:
+    """Watch it, or print it. Ends with 1 if anything is left undone."""
+    if window:
+        from .desk import Desk
+        from .tui import WarRoomApp
+
+        WarRoomApp(session, desk=Desk(), mode=session.mode).run()
+        return
+    try:
+        asyncio.run(runtime.run_headless(session, Console(stderr=True)))
+    except KeyboardInterrupt:
+        typer.echo("Stopped. Go on with: warroom resume", err=True)
+        raise typer.Exit(130) from None
+    if (done := session.result) is None:
+        raise typer.Exit(1)
+    good = done.all_tests_passed and not done.escalated_nodes and not done.blocked_nodes
+    typer.echo(f"{done.project_name}: {len(done.merged_nodes)} parts joined, {done.total_tests_passed} tests pass"
+               + ("" if good else ", but not everything is finished"))  # fmt: skip
+    typer.echo(f"Folder: {done.output_repo_path}\nBranch: {done.final_branch}")
+    if done.how_to_run:
+        typer.echo(f"Start it with: {done.how_to_run}")
+    if done.pr_summary_path:
+        typer.echo(f"Summary: {done.pr_summary_path}")
+    for node in (*done.escalated_nodes, *done.blocked_nodes):
+        typer.echo(f"Not finished: {node}")
+    if not good:
+        typer.echo(f"Try those again with: warroom resume {done.run_id}")
+        raise typer.Exit(1)
 
 
 def main() -> None:

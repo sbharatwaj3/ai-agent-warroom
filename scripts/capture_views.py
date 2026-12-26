@@ -1,4 +1,5 @@
-"""Render every key moment of a mock tournament to SVG and PNG, for looking at the design.
+# ruff: noqa: ASYNC221, ASYNC240  (a script of its own: nothing else runs beside it)
+"""Render every key moment of a mock debate and a mock build to SVG and PNG, for looking at the design.
 
     uv run python scripts/capture_views.py [--out captures] [--only warroom] [--sizes 160x44,100x30]
 
@@ -19,9 +20,11 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
-from crucible.contracts import ArenaEvent, ArenaMode, RoundKind
+from crucible import runtime
+from crucible.contracts import ArenaEvent, ArenaMode, GateDecision, PipelineEntryKind, RoundKind
 from crucible.desk import Desk
 from crucible.engine.tournament import CrucibleEngine
+from crucible.foundry.scheduler import BuildRequest
 from crucible.prompts import TemplateCompiler
 from crucible.providers.registry import build_providers, parse_picks
 from crucible.runtime import demo_brief
@@ -32,6 +35,8 @@ PACE = {
     "round_started": 1.0, "web_search": 0.5, "agent_stream_chunk": 0.3, "pitch_submitted": 0.7,
     "attack_beam": 2.4, "concept_killed": 3.0, "concept_mutated": 1.0, "tribunal_ruling": 4.0,
     "vote_cast": 2.0, "champion_crowned": 5.0, "champion_unmasked": 1.0,
+    "node_tool_activity": 0.7, "node_status": 0.8, "gauntlet_attack": 2.2, "gauntlet_verdict": 1.2, "node_merged": 1.5,
+    "duel_started": 1.0, "duel_cell_result": 0.6, "duel_winner": 9.0, "build_completed": 1.0,
 }  # fmt: skip
 # name -> (event type, which one, seconds after it, keys to press first)
 COMMON = {
@@ -49,7 +54,26 @@ COMMON = {
     "7b_unmask_critic": ("champion_unmasked", 0, 14.0, []),
     "8_blueprint": ("champion_unmasked", 0, 6.0, ["space", "space"]),
 }
-MOMENTS = {mode: dict(COMMON) for mode in ArenaMode}
+# The same for the second act. "broken" is the first verdict that proves something, "strike" an attack.
+BUILD = {
+    "9a_planning": ("build_started", 0, 3.0, []),
+    "9b_gate": ("launch_gate_ready", 0, 4.0, []),
+    "9c_building": ("node_tool_activity", 14, 0.3, ["v"]),
+    "9d_attack": ("strike", 1, 0.45, []),
+    "9e_broken": ("broken", 0, 2.4, ["v"]),
+    "9f_duel_build": ("node_tool_activity", 34, 0.3, []),
+    "9g_duel_matrix": ("duel_cell_result", 6, 0.5, []),
+    "9h_duel_winner": ("duel_winner", 0, 3.5, []),
+    "9i_one_part": ("broken", 0, 3.0, ["v", "right", "right", "right"]),
+    "9j_finished": ("build_completed", 0, 2.6, []),
+    "9k_debrief": ("run_completed", 0, 14.0, []),
+}
+FEAT = {
+    "9l_feat_gate": ("launch_gate_ready", 0, 4.0, ["right"]),
+    "9m_feat_floor": ("gauntlet_attack", 0, 0.9, []),
+    "9n_feat_debrief": ("run_completed", 0, 14.0, []),
+}
+MOMENTS = {mode: dict(COMMON) | BUILD | FEAT for mode in ArenaMode}
 MOMENTS[ArenaMode.TRIBUNAL] |= {
     "4b_charge": ("tribunal_ruling", 1, 0.2, []),
     "4c_stamp": ("tribunal_ruling", 1, 2.0, []),
@@ -118,6 +142,45 @@ async def record(mode: ArenaMode, models: str) -> list[ArenaEvent]:
     return events
 
 
+async def record_build(mode: ArenaMode, feat: bool) -> list[ArenaEvent]:
+    """A real build by the mock models: real git, real tests. Paced afterwards, because here it all happens at once."""
+    events: list[ArenaEvent] = []
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder) / ("bakery" if feat else "porch-light")
+        if feat:
+            (root / "tests").mkdir(parents=True)
+            (root / "pyproject.toml").write_text('[project]\nname = "bakery"\nversion = "1"\nrequires-python = ">=3.12"\n[dependency-groups]\ndev = ["pytest"]\n')
+            (root / "bakery.py").write_text("def total(prices):\n    return sum(prices)\n")
+            (root / "tests" / "test_bakery.py").write_text("from bakery import total\n\n\ndef test_total():\n    assert total([1, 2]) == 3\n")
+            who = ["-c", "user.name=x", "-c", "user.email=x@example.com"]
+            for args in (["init", "-q", "-b", "main"], ["add", "-A"], [*who, "commit", "-qm", "start"]):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            (root / "bakery.py").write_text("def total(prices):\n    return sum(prices)  # unfinished\n")
+        kind = PipelineEntryKind.FEAT if feat else PipelineEntryKind.BUILD
+        title = "Quiet hours for the shop" if feat else "Porch Light"
+        request = BuildRequest(entry_kind=kind, title=title, spec=title, repo=root, new=not feat, mode=mode, mock=True)
+        session = runtime.build_foundry(request, speed=0)
+
+        async def sink(event: ArenaEvent) -> None:
+            if event.event_type == "run_completed":  # nobody's folders in a picture
+                event.payload["export_dir"] = f"~/warroom/{title.lower().replace(' ', '-')}"
+            events.append(event)
+            if event.event_type == "launch_gate_ready":
+                await session.decide(GateDecision(approved=True, duels=[] if feat else ["overlap"]))
+
+        await session.run(sink)
+        real = root.as_posix()
+        shown = "C:/code/bakery" if feat else "C:/builds/porch-light"
+    at = 0.0
+    out = []
+    for event in events:
+        event = ArenaEvent.model_validate_json(event.model_dump_json().replace(real, shown).replace(real.replace("/", "\\\\"), shown))
+        event.timestamp_ms = int(at * 1000)
+        at += PACE.get(event.event_type, 0.05)
+        out.append(event)
+    return out
+
+
 async def capture(
     mode: ArenaMode, size: tuple[int, int], name: str, out: Path, events: list[ArenaEvent]
 ) -> Path:
@@ -125,7 +188,13 @@ async def capture(
     clock = Clock()
     if kind:
         app = WarRoomApp(Waiting(mode), clock=clock)
-        moment = [e for e in events if e.event_type == kind][: nth + 1][-1]  # a small table has fewer of them
+        broken = kind == "broken"
+        kind = "gauntlet_verdict" if broken else kind
+        if kind == "strike":  # an attack outside of the duel
+            after_duel = max((e.seq for e in events if e.event_type == "duel_winner"), default=0)
+            kind, events = "gauntlet_attack", [e for e in events if e.event_type != "gauntlet_attack" or e.seq > after_duel]
+        fitting = [e for e in events if e.event_type == kind and not (broken and e.payload["passed"])]
+        moment = fitting[: nth + 1][-1]  # a small table has fewer of them
         shown = events[: events.index(moment) + 1]
     else:
         app, shown = WarRoomApp(desk=Desk(), mode=mode, clock=clock), []
@@ -162,8 +231,15 @@ def _capture(job: tuple) -> Path:
     return asyncio.run(capture(*job))
 
 
-def _record(mode: ArenaMode, models: str) -> list[ArenaEvent]:
-    return asyncio.run(record(mode, models))
+def _record(what: tuple[ArenaMode, str], models: str) -> list[ArenaEvent]:
+    os.environ["CRUCIBLE_DB"] = str(Path(tempfile.mkdtemp()) / "views.db")
+    os.environ["CRUCIBLE_RUNS"] = tempfile.mkdtemp()
+    mode, story = what
+    return asyncio.run(record(mode, models) if story == "debate" else record_build(mode, story == "feat"))
+
+
+def story_of(name: str) -> str:
+    return "build" if name in BUILD else "feat" if name in FEAT else "debate"
 
 
 def browser() -> str | None:
@@ -190,7 +266,7 @@ def to_png(svg: Path) -> None:
 def main() -> None:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--out", type=Path, default=Path("captures"))
-    args.add_argument("--only", help="a mode, or part of a moment's name")
+    args.add_argument("--only", help="a mode or part of a moment's name; several with commas")
     args.add_argument("--sizes", default="160x44,100x30")
     args.add_argument("--models", default="claude,gemini,gpt", help="who sits at the table")
     opts = args.parse_args()
@@ -198,12 +274,14 @@ def main() -> None:
     jobs = [
         (mode, tuple(map(int, size.split("x"))), name, opts.out)
         for mode, moments in MOMENTS.items() for size in opts.sizes.split(",") for name in moments
-        if not opts.only or opts.only in f"{mode.value}_{name}"
+        if not opts.only or any(part in f"{mode.value}_{name}" for part in opts.only.split(","))
     ]  # fmt: skip
     with ProcessPoolExecutor(8) as pool:
-        modes = list({job[0] for job in jobs})
-        events = dict(zip(modes, pool.map(_record, modes, [opts.models] * len(modes)), strict=True))
-        paths = list(pool.map(_capture, [(*job, events[job[0]]) for job in jobs]))
+        # A build looks the same in every room until it is drawn, so one recording serves all four.
+        needed = list({(job[0] if story_of(job[2]) == "debate" else ArenaMode.WARROOM, story_of(job[2])) for job in jobs})
+        events = dict(zip(needed, pool.map(_record, needed, [opts.models] * len(needed)), strict=True))
+        paths = list(pool.map(_capture, [
+            (*job, events[job[0] if story_of(job[2]) == "debate" else ArenaMode.WARROOM, story_of(job[2])]) for job in jobs]))  # fmt: skip
     if browser():
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(to_png, paths))

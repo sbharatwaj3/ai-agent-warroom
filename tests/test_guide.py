@@ -186,7 +186,7 @@ async def test_a_past_debate_can_be_watched_and_left():
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("p")
         assert isinstance(app.screen, PastScreen)
-        await settle(pilot, lambda: "Same Supper" in seen(app))
+        await settle(pilot, lambda: "Porch Light" in seen(app))
         await pilot.press("enter")
         await settle(pilot, lambda: app.state.finished)  # recorded in no time, so it is over at once
         assert app.mode is ArenaMode.STUDIO

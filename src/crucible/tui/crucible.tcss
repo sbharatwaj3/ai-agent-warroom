@@ -123,3 +123,17 @@ Choice { width: 1fr; height: 1; }
 #next:focus { background: $primary; text-style: bold underline; }
 #trouble { color: $dim; width: 1fr; height: 1; padding-left: 2; }
 #trouble.wrong { color: $error; text-style: bold; }
+
+/* The second act */
+#headline { height: 17; }
+DebriefScreen #reading { display: block; }
+DebriefScreen #keys, FloorHelp #keys, LogScreen #keys { padding: 0 3; text-align: left; }
+LaunchGateScreen #keys, LaunchGateScreen #whisper { text-align: left; }
+.tribunal LaunchGateScreen #whisper, LaunchGateScreen.-wide #whisper, FloorScreen.-wide #whisper { margin: 0 3 1 3 !important; }
+LaunchGateScreen.-wide #keys, FloorScreen.-wide #keys { padding: 0 4 !important; }
+LaunchGateScreen.-narrow #whisper, FloorScreen.-narrow #whisper { margin: 0 1 1 1 !important; }
+.field > Input { width: 1fr; background: $raised; color: $foreground; border: none; padding: 0 1; }
+.field > Input:focus { background-tint: $primary 14%; }
+.field > Input > .input--placeholder { color: $dim; }
+OrderScreen #keys { padding: 0 4 !important; text-align: left; }
+OrderScreen.-wide #keys, OrderScreen.-wide #go { padding: 0 20 !important; }
