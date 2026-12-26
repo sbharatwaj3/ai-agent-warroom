@@ -12,11 +12,15 @@ from test_providers import ALL, SPAWNER, Fake, alive, wait_until
 from crucible.contracts import (
     AgentId,
     AgentVisualState,
+    ProviderQuotaStatus,
+    WorkshopError,
+    WorkspaceTurnResult,
 )
 from crucible.providers import (
     ClaudeProvider,
     GeminiProvider,
     GptProvider,
+    QuotaManager,
     base,
 )
 from crucible.providers.limits import read_refusal
@@ -385,3 +389,177 @@ def test_signed_out(text):
 ])
 def test_ordinary_trouble_is_neither(text):
     assert read_refusal(text, NOW) == (False, False, None)
+
+
+# ---- who is free, who is resting ----
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def desk():
+    """(quota manager for three brands, its clock, what it emitted)"""
+    return seats(CLAUDE, GEMINI, GPT)
+
+
+def seats(*agents):
+    clock, log = Clock(), []
+    return QuotaManager(agents, clock, lambda kind, **kw: log.append((kind, kw))), clock, log
+
+
+def limited(agent, retry_at_ms=None):
+    return WorkspaceTurnResult(agent=agent, ok=False, rate_limited=True, retry_at_ms=retry_at_ms, error_message="hit")
+
+
+def status(quota, agent):
+    return next(s for s in quota.states() if s.agent is agent)
+
+
+async def test_borrow_takes_the_first_preferred_seat_that_is_free(desk):
+    quota, _, _ = desk
+    assert await quota.borrow([GPT, CLAUDE]) is GPT
+    assert status(quota, GPT).status is ProviderQuotaStatus.BUSY
+    assert await quota.borrow([GPT, CLAUDE]) is CLAUDE
+    assert await quota.borrow([GPT, CLAUDE]) is GEMINI  # nobody preferred is free
+    waiting = asyncio.create_task(quota.borrow([CLAUDE]))
+    await asyncio.sleep(0.01)
+    assert not waiting.done()
+    quota.give_back(GEMINI)
+    assert await waiting is GEMINI
+
+
+async def test_a_reviewer_is_never_the_builder_nor_its_family_while_another_works():
+    quota, _, _ = seats(CLAUDE, AgentId.CLAUDE_2, GEMINI)
+    assert await quota.borrow([AgentId.CLAUDE_2], avoid=[CLAUDE]) is GEMINI
+    waiting = asyncio.create_task(quota.borrow([], avoid=[CLAUDE]))  # Gemini is busy, not gone: worth the wait
+    await asyncio.sleep(0.01)
+    assert not waiting.done()
+    quota.note(limited(GEMINI))
+    assert await waiting is AgentId.CLAUDE_2
+
+
+async def test_avoided_seats_are_never_returned():
+    quota, _, _ = seats(CLAUDE)
+    with pytest.raises(WorkshopError):
+        await quota.borrow([CLAUDE], avoid=[CLAUDE])
+
+
+async def test_a_limit_rests_the_seat_until_the_cli_says_so(desk):
+    quota, clock, log = desk
+    until = round((clock.now + 3600) * 1000)
+    assert await quota.borrow([CLAUDE]) is CLAUDE
+    assert quota.note(limited(CLAUDE, until)) is True
+    quota.give_back(CLAUDE)
+    state = status(quota, CLAUDE)
+    assert (state.status, state.cooldown_until_ms) == (ProviderQuotaStatus.COOLDOWN, until)
+    [(kind, event)] = log
+    assert kind == "provider_cooldown" and event["agent"] is CLAUDE and event["summary"]
+    assert event["payload"].keys() == {"status", "until_ms", "reason", "moved_to"}
+    assert (event["payload"]["status"], event["payload"]["until_ms"]) == ("COOLDOWN", until)
+    assert await quota.borrow([CLAUDE]) is not CLAUDE
+    clock.now += 3601
+    assert status(quota, CLAUDE).status is ProviderQuotaStatus.HEALTHY
+    assert log[-1][1]["payload"]["status"] == "HEALTHY" and len(log) == 2
+    assert await quota.borrow([CLAUDE]) is CLAUDE
+
+
+async def test_backoff_grows_and_a_good_turn_resets_it(desk):
+    quota, clock, _ = desk
+    rests = []
+    for ok_first in (False, False, False, False, True):
+        if ok_first:
+            quota.note(WorkspaceTurnResult(agent=GPT, ok=True))
+        assert quota.note(limited(GPT))
+        rests.append(round(status(quota, GPT).cooldown_until_ms / 1000 - clock.now) // 60)
+        clock.now += rests[-1] * 60 + 1
+        quota.states()
+    assert rests == [5, 15, 45, 45, 5]
+
+
+async def test_a_reset_time_in_the_past_or_wrong_twice_is_not_believed(desk):
+    quota, clock, _ = desk
+    quota.note(limited(GPT, round(clock.now * 1000) - 5000))
+    assert status(quota, GPT).cooldown_until_ms == round((clock.now + 300) * 1000)
+    clock.now += 301
+    quota.states()
+    quota.note(limited(GPT, round(clock.now * 1000) + 1000))  # "in a second", right after the last limit
+    assert status(quota, GPT).cooldown_until_ms == round((clock.now + 900) * 1000)
+
+
+async def test_signed_out_is_offline_for_good(desk):
+    quota, clock, log = desk
+    for agent in (CLAUDE, GEMINI, GPT):
+        assert quota.note(WorkspaceTurnResult(agent=agent, ok=False, auth_error=True, error_message="claude: no login"))
+        clock.now += 1e6
+        assert status(quota, agent).status is ProviderQuotaStatus.OFFLINE
+    assert [e["payload"]["until_ms"] for _, e in log] == [0, 0, 0] and "no login" in log[0][1]["payload"]["reason"]
+    with pytest.raises(WorkshopError, match="warroom doctor"):
+        await quota.borrow([CLAUDE])
+
+
+async def test_waiting_ends_when_the_last_seat_goes_offline(desk):
+    quota, _, _ = desk
+    for agent in (CLAUDE, GEMINI):
+        quota.note(WorkspaceTurnResult(agent=agent, ok=False, auth_error=True))
+    await quota.borrow([GPT])
+    waiting = asyncio.create_task(quota.borrow([GPT]))
+    await asyncio.sleep(0.01)
+    quota.note(WorkspaceTurnResult(agent=GPT, ok=False, auth_error=True))
+    with pytest.raises(WorkshopError):
+        await waiting
+
+
+async def test_everybody_resting_is_waited_out_in_real_time():
+    log = []
+    quota = QuotaManager([CLAUDE, GPT], emit=lambda kind, **kw: log.append(kw["payload"]["status"]))
+    soon = round(datetime.now().timestamp() * 1000) + 150
+    quota.note(limited(CLAUDE, soon + 60_000))
+    quota.note(limited(GPT, soon))
+    assert await asyncio.wait_for(quota.borrow([CLAUDE]), 5) is GPT
+    assert log == ["COOLDOWN", "COOLDOWN", "HEALTHY"]
+
+
+async def test_an_ordinary_failure_rests_nobody(desk):
+    quota, _, log = desk
+    assert quota.note(WorkspaceTurnResult(agent=GPT, ok=False, error_message="timed out")) is False
+    assert status(quota, GPT).status is ProviderQuotaStatus.HEALTHY and status(quota, GPT).last_error == "timed out"
+    assert not log
+
+
+async def test_a_rest_that_ends_early_does_not_lend_a_held_seat_twice():
+    quota, clock, _ = seats(GPT)
+    await quota.borrow([GPT])
+    quota.note(limited(GPT))
+    clock.now += 301
+    assert status(quota, GPT).status is ProviderQuotaStatus.BUSY
+    quota.give_back(GPT)
+    assert await quota.borrow([]) is GPT
+
+
+async def test_a_borrower_who_gives_up_leaves_no_trace(desk):
+    quota, _, _ = desk
+    for agent in (CLAUDE, GEMINI, GPT):
+        await quota.borrow([agent])
+    waiting = asyncio.create_task(quota.borrow([GPT]))
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    quota.give_back(GPT)
+    assert await quota.borrow([GPT]) is GPT
+
+
+def test_credit_and_states_are_copies():
+    quota, _, _ = seats(CLAUDE, GPT)
+    quota.credit(GPT, tasks=2, kills=1)
+    quota.credit(GPT, duels=1)
+    state = quota.states()[1]
+    assert (state.tasks_completed, state.gauntlet_kills_proven, state.duels_won) == (2, 1, 1)
+    state.tasks_completed = 99
+    assert quota.states()[1].tasks_completed == 2
