@@ -30,7 +30,9 @@ from crucible.providers import (
     MockProvider,
     QuotaManager,
     base,
+    build_providers,
     mock_project,
+    run_write_check,
 )
 from crucible.providers.limits import read_refusal
 
@@ -816,3 +818,55 @@ async def test_porch_light_keeps_to_plain_words():
     for text in texts:
         assert text.endswith("\n") and not text.endswith("\n\n") and "\t" not in text
         assert not re.search(r"[A-Z]:\\|/home/|/Users/|\bTODO\b|—", text)
+
+
+# ---- doctor --write-check ----
+
+
+class Hands(MockProvider):
+    """A seat that answers a turn with write access in its own way."""
+
+    def __init__(self, do, **result):
+        super().__init__(CLAUDE, speed=0)
+        self.do, self.result, self.seen = do, result, {}
+
+    async def invoke_workspace(self, *, cwd, **kw):
+        self.seen = {"cwd": Path(cwd), **kw}
+        self.do(Path(cwd))
+        return WorkspaceTurnResult(agent=self.agent_id, **({"ok": True} | self.result))
+
+
+async def test_write_check_passes_with_the_mock_and_cleans_up(tmp_path):
+    reports = await run_write_check(build_providers(mock=True, speed=0))
+    assert [(r.agent, r.ok, r.error) for r in reports] == [(a, True, None) for a in (CLAUDE, GEMINI, GPT)]
+    # conftest keeps the database, and with it everything of ours, away from the real home folder
+    assert (tmp_path / "home" / "tmp").is_dir() and not list((tmp_path / "home" / "tmp").iterdir())
+
+
+async def test_write_check_works_in_a_real_repository_outside_temp(tmp_path):
+    def look(cwd):
+        assert (cwd / ".git").exists() and cwd.is_relative_to(tmp_path / "home" / "tmp")
+
+    hands = Hands(look)
+    [report] = await run_write_check({CLAUDE: hands})
+    assert "changed nothing" in report.error  # and not a failed look
+    assert "commands" not in hands.seen and "git" not in hands.seen["prompt"].lower()
+
+
+@pytest.mark.parametrize("do,result,words", [
+    (lambda cwd: None, {}, "changed nothing"),  # it says it worked; git says otherwise
+    (lambda cwd: (cwd / "hello.txt").write_text("hello\n"), {}, "colour.txt"),
+    (lambda cwd: (cwd / "colour.txt").write_text("blue\n"), {}, "hello.txt"),
+    (lambda cwd: None, {"ok": False, "auth_error": True, "error_message": "claude: Not logged in"}, "Not logged in"),
+])
+async def test_write_check_believes_only_git(do, result, words):
+    [report] = await run_write_check({CLAUDE: Hands(do, **result)})
+    assert not report.ok and words in report.error and report.latency_ms > 0
+
+
+async def test_write_check_survives_a_crash():
+    def crash(cwd):
+        raise RuntimeError("oops")
+
+    broken, fine = await run_write_check({CLAUDE: Hands(crash), GPT: MockProvider(GPT, speed=0)})
+    assert not broken.ok and "oops" in broken.error and fine.ok
