@@ -67,11 +67,16 @@ class Unveil(CanvasView):
         name = 3 if name_plate(screen.story.name, w, 4, ((SMALL, 1),)) else 1
         return 1 + name + len(wrap(clean(screen.blueprint.tagline), w, 3)) + 2
 
+    @staticmethod
+    def margin(width: int) -> int:
+        """Where the title, the buttons, the text and the keys all begin."""
+        return max(3, (width - PAGE - 2) // 2 - 1)
+
     def _title(self, c: Canvas, screen: RevealScreen) -> None:
         t, b = THEMES[self.app.mode], screen.blueprint
         c.clear(t.bg)
         w = min(PAGE, c.w - 6)
-        x = max(3, (c.w - PAGE - 2) // 2 - 1)
+        x = self.margin(c.w)
         if plate := name_plate(screen.story.name, w, 4, ((SMALL, 1),)):
             draw_banner(c, x, 2, plate[2][0], t.accent, SMALL)
             y = 4
@@ -201,7 +206,10 @@ class RevealScreen(Animated):
 
     def _fit_title(self) -> None:
         if self.settled:
-            self.unveil.styles.height = Unveil.rows(self, self.app.size.width)
+            width = self.app.size.width
+            self.unveil.styles.height = Unveil.rows(self, width)
+            for name in ("#shelf", "#keys"):
+                self.query_one(name).styles.padding = (0, 0, 0, Unveil.margin(width))
 
     def on_resize(self) -> None:
         self._fit_title()

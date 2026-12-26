@@ -64,7 +64,7 @@ MarkdownH2 { margin: 2 0 1 0; }
 MarkdownFence { background: $raised; margin: 1 0; }
 
 GraveyardScreen #keys, TranscriptScreen #keys, RevealScreen #keys { padding: 0 3; text-align: left; }
-GraveyardScreen.-wide #keys, TranscriptScreen.-wide #keys, RevealScreen.-wide #keys { padding: 0 33 !important; }
+GraveyardScreen.-wide #keys, TranscriptScreen.-wide #keys { padding: 0 33 !important; }
 
 /* Quit question */
 
@@ -82,9 +82,8 @@ QuitScreen { align: center middle; background: $background 70%; }
 #unveil { height: 1fr; }
 #reading { display: none; height: 1fr; }
 RevealScreen.settled #reading { display: block; }
-#shelf { display: none; height: 1; margin-top: 1; padding: 0 3; }
+#shelf { display: none; height: 1; margin-top: 1; }
 RevealScreen.settled #shelf { display: block; }
-RevealScreen.-wide #shelf { padding: 0 33; }
 #shelf Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin-right: 2; background: $raised; color: $foreground; text-style: none; }
 #shelf Button:hover { background: $primary 30%; }
 

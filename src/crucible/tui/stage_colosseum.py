@@ -50,8 +50,11 @@ class Plan:
         self.m = MARGIN
         self.corner = 6 if self.roomy else 4  # agents
         self.pit = c.h - (6 if self.roomy else 4)
-        self.moment = self.pit - (5 if self.roomy else 4)
-        self.card_h = 9 if self.roomy else 7
+        # The bracket needs 41 rows to stay clear of the corners. What is missing comes off the seats first.
+        short = max(0, 41 - c.h) if self.roomy else 0
+        off = [min(2, short), min(2, max(0, short - 2)), min(1, max(0, short - 4))]
+        self.moment = self.pit - (5 - off[2] if self.roomy else 4)
+        self.card_h = 9 - off[1] if self.roomy else 7
         away = round(late * self.card_h)
         self.cards = self.moment - self.card_h - (1 if self.roomy else 0) + away
         self.crown = self.corner + (4 if self.roomy else 2)
@@ -61,7 +64,7 @@ class Plan:
         self.left = (c.w + 1 - seats * self.lane) // 2  # what does not divide evenly goes to the margins
         self.semi_w = 2 * self.lane - (6 if self.roomy else 2)
         self.low = self.cards - 2  # the trunk above the fighters
-        self.semi_h = (5 if self.roomy else 3) + round(late * 4)
+        self.semi_h = (5 - off[0] if self.roomy else 3) + round(late * 4)
         self.semis = self.low - self.semi_h - (1 if self.roomy else 0)
         self.high = self.semis - (2 if self.roomy else 1)  # the trunk above the finalists
         self.cx = c.w // 2
@@ -139,7 +142,7 @@ def _corners(c: Canvas, p: Plan, v: View) -> None:
     w = (c.w - 2 * p.m) // max(1, len(v.s.agents))
     for i, agent in enumerate(v.s.agents.values()):
         x = p.m + i * w
-        tx = x + 7 if p.roomy else x
+        tx = x + WIDTH[False] + 2 if p.roomy else x
         if p.roomy:
             draw_emblem(c, x, p.corner, agent.id, mood(agent, v), T, v.now, big=False)
         word, detail, lit = doing(agent, v)

@@ -247,3 +247,27 @@ def test_the_small_logos_fill_the_same_box(family):
     assert min(used) >= 1 and max(used) <= icons.WIDTH[False]
     if family is FAMILIES[0]:  # the mascot is wider than it is tall: 7 cells by five half rows
         assert len(used) == 7
+
+
+@pytest.mark.parametrize("h", range(36, 46))
+def test_the_bracket_stays_clear_of_the_models_in_a_low_window(h):
+    from crucible.tui.stage_colosseum import Plan
+
+    c = Canvas(160, h)
+    p = Plan(c)
+    assert p.high >= p.corner + 4  # the models and their three lines end above it
+    assert p.crown <= p.high < p.semis < p.low < p.cards and p.cards + p.card_h <= p.moment < p.pit
+
+
+@pytest.mark.parametrize("width", [100, 128, 134, 150, 159, 200])
+async def test_title_buttons_text_and_keys_share_one_left_edge(width):
+    app, _ = arena(told())
+    async with app.run_test(size=(width, 44)) as pilot:
+        await settle(pilot, lambda: app.screen.query("#unveil") and "any key" in keys(app))
+        await pilot.press("space", "space")
+        await settle(pilot, lambda: "A lamp for people" in seen(app) and "copy your prompt" in seen(app))
+        lines = seen(app).splitlines()
+        text = next(line.index("A lamp for people") for line in lines if "A lamp for people" in line)
+        keyline = next(line.index("b build prompt") for line in lines if "b build prompt" in line)
+        buttons = app.screen.query_one("#shelf #spec").region.x
+        assert {buttons, keyline} <= {text - 1, text, text + 1}
