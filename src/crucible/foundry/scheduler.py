@@ -60,7 +60,7 @@ from crucible.prompts import build as prompts
 
 from . import architect, report
 from .checkpoints import Build, BuildRequest, Checkpoints
-from .repo_mapper import read_repo, read_source
+from .repo_mapper import IS_TEST, read_repo, read_source
 from .toolchain import check_new_folder, create_repository, git, new_profile
 
 __all__ = ["BuildRequest", "FoundryScheduler"]
@@ -1101,7 +1101,7 @@ class FoundryScheduler:
     def _shared(self, job: _Job) -> dict[str, str]:
         if job.task.node_id == FOUNDATION:
             return {}
-        names = [f for f in self.build.plan.task(FOUNDATION).files_changed if "test" not in f]
+        names = [f for f in self.build.plan.task(FOUNDATION).files_changed if not IS_TEST.search(f)]
         texts, room = {}, SHARED_LIMIT
         for name, text in _read_texts(job.path, names).items():
             if text.strip() and len(text) <= room:

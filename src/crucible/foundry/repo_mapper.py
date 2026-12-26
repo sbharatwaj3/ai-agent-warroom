@@ -36,7 +36,7 @@ _MANIFESTS = {
     "go": ("go.mod",),
 }
 _ENTRY = re.compile(r"(^|/)(__main__|main|app|cli|index|server|lib|manage)\.\w+$")
-_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test|[^/]*\.(test|spec)|conftest)\.\w+$|(^|/)(tests?|__tests__)/")
+IS_TEST = re.compile(r"(^|/)(test_[^/]*|[^/]*_test|[^/]*\.(test|spec)|conftest)\.\w+$|(^|/)(tests?|__tests__)/")
 _OUTLINE = re.compile(
     r"^\s*(export\s|pub\s|(async\s+)?def\s|class\s|(async\s+)?function\s|func\s|fn\s|type\s|interface\s|struct\s|enum\s|trait\s|impl\b)"
 )
@@ -88,7 +88,7 @@ async def read_source(root: Path, wanted: str, limit: int = 60_000) -> Source:
         path, text = name.lower(), texts[name].lower()
         score = sum(6 * (w in path) + min(text.count(w), 5) for w in words)
         score += 20 * bool(re.match(r"readme", path)) + 15 * (path in _flat_manifests()) + 8 * bool(_ENTRY.search(path))
-        return score - name.count("/") - 4 * bool(_TEST.search(name))
+        return score - name.count("/") - 4 * bool(IS_TEST.search(name))
 
     source, room = Source(), limit * 3 // 4
     names = sorted(texts, key=worth, reverse=True)
@@ -275,7 +275,7 @@ def _node(files: list[str], texts: dict[str, str]) -> tuple[dict, list[str]]:
     )  # fmt: skip
     has_tests = "test" in scripts and "no test specified" not in scripts["test"]
     needs = package.get("dependencies") or package.get("devDependencies")
-    tests = [f for f in files if _TEST.search(f) and _kind(LANGUAGES.get(PurePosixPath(f).suffix, "")) == "node"]
+    tests = [f for f in files if IS_TEST.search(f) and _kind(LANGUAGES.get(PurePosixPath(f).suffix, "")) == "node"]
     named = re.search(r"\.(test|spec)\.\w+$", tests[0]) if tests else None
     ending = named[0] if named else PurePosixPath(tests[0]).suffix if tests else ".test.js"
     return dict(
