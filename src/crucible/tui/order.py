@@ -19,8 +19,8 @@ from .text import wrap
 
 PLAN, PROJECT = "a plan I have", "something new in my project"
 NOTES = {
-    PLAN: "A new project in a folder of its own.",
-    PROJECT: "On a branch of its own. Your files stay as they are.",
+    PLAN: "In a new folder.",
+    PROJECT: "On its own branch.",
 }
 LIMIT = 400_000  # characters of a plan worth reading
 
@@ -42,6 +42,18 @@ class OrderScreen(AskScreen):
 
     def afterwards(self) -> ComposeResult:
         yield from ()
+
+    def keys(self) -> list[tuple[str, str]]:
+        if self.step:
+            return super().keys()
+        here = self.focused.id if self.focused else ""
+        if here == "topic":
+            return [("Enter", "next step"), ("Ctrl+J", "new line"), ("Tab", "next field"), ("Esc", "back")]
+        change = [("← →", "change")] if here == "kind" else []
+        return [*change, ("Tab", "next field"), ("Ctrl+S", "next step"), ("Esc", "back")]
+
+    def on_input_submitted(self) -> None:
+        self.action_next()
 
     # --- reading the form --------------------------------------------------------------------------
 
