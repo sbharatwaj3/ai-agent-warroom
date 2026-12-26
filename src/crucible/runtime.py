@@ -210,7 +210,7 @@ def demo_build(blueprint: ChampionBlueprint, mode: ArenaMode) -> FoundrySchedule
     folder = Path(tempfile.mkdtemp(prefix="crucible-demo-")) / slugify(blueprint.codename)
     request = BuildRequest(entry_kind=PipelineEntryKind.BUILD, title=blueprint.codename, spec=blueprint_spec(blueprint), repo=folder, mode=mode,
                            duels=["overlap"], mock=True)  # fmt: skip
-    return build_foundry(request)
+    return build_foundry(request, speed=1.6)  # git and the tests take their own time on top
 
 
 # --- without a window -------------------------------------------------------------------------------

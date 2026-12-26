@@ -121,7 +121,9 @@ def _pr_text(build: Build, result: BuildDebrief) -> str:
         _bullets(what) or "Nothing was joined.",
         "## How it was checked",
         tests_line(result),
-        "Every part was attacked by a rival model before it was joined." if _all_attacked(result) else "",
+        "Every part was attacked by a rival model before it was joined, except for the shared base, which only had its own tests."
+        if _all_attacked(result)
+        else "",
         *_open_points(build, result),
         *_caught(build),
         *_rules(result),

@@ -238,6 +238,8 @@ def _engines(c: Canvas, m: int, ground: int, f: Floor, places: list) -> dict:
         if not blow or not blow.agent or blow.agent in out:
             continue
         left = x + w / 2 < c.w / 2
+        if taken[left] and not taken[not left]:
+            left = not left
         step = taken[left] * 11
         taken[left] += 1
         bx = m + 1 + step if left else c.w - m - 10 - step

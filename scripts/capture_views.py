@@ -266,7 +266,7 @@ def to_png(svg: Path) -> None:
 def main() -> None:
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--out", type=Path, default=Path("captures"))
-    args.add_argument("--only", help="a mode, or part of a moment's name")
+    args.add_argument("--only", help="a mode or part of a moment's name; several with commas")
     args.add_argument("--sizes", default="160x44,100x30")
     args.add_argument("--models", default="claude,gemini,gpt", help="who sits at the table")
     opts = args.parse_args()
@@ -274,7 +274,7 @@ def main() -> None:
     jobs = [
         (mode, tuple(map(int, size.split("x"))), name, opts.out)
         for mode, moments in MOMENTS.items() for size in opts.sizes.split(",") for name in moments
-        if not opts.only or opts.only in f"{mode.value}_{name}"
+        if not opts.only or any(part in f"{mode.value}_{name}" for part in opts.only.split(","))
     ]  # fmt: skip
     with ProcessPoolExecutor(8) as pool:
         # A build looks the same in every room until it is drawn, so one recording serves all four.

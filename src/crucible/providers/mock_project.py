@@ -1123,7 +1123,7 @@ PLAN = PlanDraft(
                           "its own, and the time of that file is when the note was sent. `story` plays one evening in "
                           "Leeds and Lisbon without touching any file. Write the README for somebody who has never "
                           "seen this.",
-    how_to_run="python -m porch_light story",
+    how_to_run="uv run python -m porch_light story",
 )
 
 FEAT_PLAN = PlanDraft(
@@ -1145,7 +1145,7 @@ FEAT_PLAN = PlanDraft(
     ],
     assembly_globs=list(_QUIET_ASSEMBLY),
     assembly_instructions="Add the command `python -m quiet_hours 22:00-07:00`, a test for it, and one page in `docs/`.",
-    how_to_run="python -m quiet_hours 22:00-07:00",
+    how_to_run="uv run python -m quiet_hours 22:00-07:00",
 )
 
 
