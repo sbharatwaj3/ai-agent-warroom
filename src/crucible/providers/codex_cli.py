@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,15 @@ class CodexTurn(Turn):
                 self.new_block()
                 self.say(item.get("text", ""))
                 self.flush()
+            case "item.completed", "file_change":
+                for change in item.get("changes", []):
+                    self.tool("edit", change["path"], item.get("status") != "failed")
+            case "item.started", "command_execution":
+                self.tool("run", item["command"])
+            case "item.completed", "command_execution":
+                self.tool("run", item["command"], item.get("exit_code") == 0)
+            case "turn.completed", _:
+                self.ended = True
             case "turn.failed", _:
                 self.error = str((obj.get("error") or {}).get("message") or self.last_error or "the turn failed")
             case "error", _:
@@ -65,4 +76,21 @@ class GptProvider(CliProvider):
             "-c", f'model_reasoning_effort="{level}"',
             *(["-m", self.model] if self.model else []),
             "--output-schema", str(schema_file), "-o", str(files / "answer.json"),
+        ]
+
+    def build_workspace_command(
+        self, files: Path, *, cwd: str, commands: Sequence[list[str]], max_turns: int, effort: str
+    ) -> list[str]:
+        level = {"standard": "medium", "max": "xhigh"}.get(effort, effort)
+        # Without its own sandbox setting, `workspace-write` is silently read-only on Windows.
+        sandbox = ["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []
+        return [
+            "exec", "-", "--json", "--skip-git-repo-check", "-C", cwd, "--sandbox", "workspace-write", "--ephemeral",
+            "--ignore-user-config", "--disable", "apps", "--disable", "plugins", "-c", 'web_search="disabled"',
+            *sandbox,
+            "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c", f'model_reasoning_effort="{level}"',
+            *(["-m", self.model] if self.model else []),
+            "-o", str(files / "answer.json"),
         ]
