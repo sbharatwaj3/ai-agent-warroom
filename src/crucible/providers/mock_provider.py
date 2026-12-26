@@ -32,6 +32,7 @@ from crucible.contracts import (
     FinalsVoteResponse,
     MutateKillResponse,
     MutationStep,
+    PlainSummary,
     ProviderHealth,
     RedTeamResponse,
     RulingDraft,
@@ -70,6 +71,7 @@ _DURATION = {
     "CrossExamResponse": 9,
     "FinalsVoteResponse": 9,
     "ChampionSynthesisResponse": 13,
+    "PlainSummary": 3,
     # The second act. The longest chain of a build is about 75, and real test runs come on top.
     "PlanDraft": 9,
     "contracts": 7,
@@ -408,6 +410,16 @@ class MockProvider:
             name = min((n for n in CONCEPTS if n in prompt), key=prompt.find, default="Porch Light")
         answer = _blueprint(name, _directives(prompt))
         return answer, [answer.executive_pitch, answer.why_it_won]
+
+    def _PlainSummary(self, prompt, rng):
+        name = min((n for n in CONCEPTS if n in prompt), key=prompt.find, default="Porch Light")
+        c = CONCEPTS[name]
+        plain = c.get("plain") or {
+            "what_it_is": c["mutated_one_liner"], "example": c["demo_moment"],
+            "steps": [f"{line[0].upper()}{line[1:]}." for line in c["flow"].split(" -> ")],
+            "covers": [c["novelty_bet"]], "leaves_out": [], "first_version": c["milestones"][0], "doubt": c["flaw"],
+        }  # fmt: skip
+        return PlainSummary(**plain), [plain["what_it_is"]]
 
 
 def _blueprint(name: str, directives: list[str]) -> ChampionSynthesisResponse:

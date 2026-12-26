@@ -57,6 +57,20 @@ CONCEPTS: dict[str, dict] = {
             ("connect", "A tap on the light starts an ordinary phone or video call."),
             ("overlap", "Works out the hours when both people are usually awake and free."),
         ],
+        "plain": {
+            "what_it_is": "One tap tells a friend that you have ten free minutes. A light glows at their place, and if they tap it, your phones ring.",
+            "example": "Maya is doing the dishes in Leeds when the light on her shelf turns orange. Sam, in Lisbon, has just sat down with a coffee. She taps it, her phone rings, and they are talking before the water is cold. Nobody planned anything.",
+            "steps": [
+                "You tap once when you have a few minutes to spare.",
+                "A light glows on your friend's phone, or on a small lamp if they have one.",
+                "If they tap it, an ordinary call starts.",
+                "If they do not, the light goes out after ten minutes and nobody is told.",
+            ],
+            "covers": ["You talk to friends far away without arranging it first.", "Nobody has to write or answer a message."],
+            "leaves_out": ["Friends who never pick up the phone. It helps two people who like to talk."],
+            "first_version": "Two phones that can light each other up and start a call. No lamp yet, and nothing to buy.",
+            "doubt": "If you live many hours apart, the light may only ever glow at the wrong time of day.",
+        },
         "flow": "you tap -> glow at your friend's place -> they tap -> the call starts",
         "milestones": [
             "Two phones: a tap on one lights the other in under a second.",

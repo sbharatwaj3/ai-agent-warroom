@@ -10,6 +10,7 @@ from crucible.contracts import (
     AXES,
     MODE_RULES,
     AttackRecord,
+    ChampionBlueprint,
     ConceptPitch,
     IdeationBrief,
     RankedBallot,
@@ -31,6 +32,9 @@ Your web tools are for research. There is nothing to edit or run here, so do not
 OFFLINE = """\
 You have no web access this turn, and there is nothing to edit or run. Work from what you know. Name a real product, project or paper only if you are sure it exists, say so when you are unsure, and never invent a source, a link or a figure. Leave link fields empty. An unfinished answer counts for nothing and the turn is cut off after about {minutes} minutes."""
 
+PLAIN = """\
+The person who wrote the brief reads your answer on a screen, and may know nothing about this field. Use everyday words and short sentences. Where a technical term is needed, say in a few words what it means the first time, and do not coin names for ordinary things. Being easy to follow never means being vague: keep the numbers, the names and the reasons."""
+
 DIRECTIVE_EFFECT = {
     RoundKind.DIVERGE: "Both concepts must obey every directive.",
     RoundKind.RED_TEAM: "A concept that cannot obey a directive has a real flaw. Some concepts were written before a directive arrived, so attack what the design cannot absorb, not the fact that it does not mention it.",
@@ -42,7 +46,7 @@ DIRECTIVE_EFFECT = {
 
 FIELD_GUIDE = """\
 - `codename`: one or two plain words from the concept's own world, easy to say aloud and hard to confuse with anything else. No Greek myth, no -ly, -ify, -AI or -Hub.
-- `one_liner`: what it is, for whom, and what it does, in under 30 words and without praise. Someone outside the field should be able to repeat it correctly.
+- `one_liner`: what it is, for whom, and what it does, in under 30 words and without praise. Say it as you would to a friend over coffee, so that they could repeat it correctly: "a queue that keeps your AI busy while you sleep", never "a CONWIP pull pipeline for idle quota windows".
 - `demo_moment`: a scene you could film in 60 seconds with no narrator. A particular person in a particular place does something, and we see the result happen. End on the instant a sceptic would lean in.
 - `why_existing_tools_fail`: the two or three closest real things. Say what each does well, then the structural reason it cannot do this: its architecture, its business model, the data it has, who it answers to. "It lacks this feature" is not a reason, because it could ship next month.
 - `cited_existing_tools`: {cited}
@@ -85,7 +89,7 @@ DIVERGE_TASK = """\
 4. Build two concepts that differ in mechanism. If the same existing product would beat both, or they would share most of their parts, they are one concept with two themes: replace one.
 5. Try to kill each of them yourself before you commit. {self_check} If it exists, change the mechanism or drop the idea.
 
-The brief decides what "build" means. If it is about a game, an event, a study or a business, propose that, and do not turn it into an app.
+The brief decides what "build" means. If it is about a game, an event, a study or a business, propose that, and do not turn it into an app. If it asks for a plan, a system or a better way of doing something, the concept is that plan. Answer the whole request and not one corner of it: interests and examples the writer mentions are there for flavour, and an idea that serves only one of them has missed the question.
 
 Judges have seen these too often to be moved by them: an "AI-powered platform", a dashboard for something, chat with your documents, a marketplace, points and badges, three products stapled together. If a concept uses a language model, say what the model does that nothing cheaper could, and what happens when it is wrong.
 
@@ -215,7 +219,7 @@ One of these may be yours. If you recognise it, judge it as if a stranger had wr
 The axes and their weights in this arena:
 
 - `originality` ({originality}): would someone who knows the field be surprised, and does a mechanism earn the surprise? A sound, safe version of something that exists is a 4, however well it is argued.
-- `utility` ({utility}): would the people in the brief still be getting value after 30 days, and would they notice if it were gone?
+- `utility` ({utility}): would the people in the brief still be getting value after 30 days, and would they notice if it were gone? A fine answer to a smaller question than the one the brief asks is a 5 at most.
 - `spine` ({spine}): is the real hard part named, and would the solution survive questions from someone who has built something similar?
 - `focus` ({focus}): is it one thing? Could anything be removed without loss?
 
@@ -252,7 +256,7 @@ SYNTHESIS_TASK = """\
 
 ## `architecture_markdown`
 
-Aim for 1500 to 2500 words of Markdown, with headings starting at `##`. Prefer depth on the hard part to an even spread, and drop any sentence that would be true of another project. Cover all of this, in this order:
+Aim for 1500 to 2500 words of Markdown, with headings starting at `##`. Prefer depth on the hard part to an even spread, and drop any sentence that would be true of another project. Precise does not mean dense: one thought per sentence, and explain every part you name before you use its name. Cover all of this, in this order:
 
 1. The core insight: what is true that others have missed, and why it can be done now.
 2. The first ten minutes: what the first user does, sees and gets, step by step, with real example content.
@@ -278,6 +282,24 @@ If the brief is not about software, keep both fields and translate them. Compone
 - `executive_pitch`: one paragraph for a busy, sceptical reader: the problem, the mechanism, why now, and what they would see in a demo.
 - `why_it_won`: what decided the vote, including the strongest doubt a judge had. Do not flatter it.
 - `sources`: {sources}"""
+
+
+EXPLAIN_TASK = """\
+# Explain this plan to the person who asked for it
+
+They wrote the request below. Several AIs argued about it, and the plan underneath is what came out. It was written for a builder and is hard to read. The person who asked is clever and busy, and does not know the field, the debate or any name the plan has made up. After two minutes with your text they should be able to tell a friend what this is, and decide whether they want it.
+
+## How to write
+
+- Speak to them as "you". Everyday words, short sentences, one thought in each.
+- Say what a thing does and leave out what it is called. No product, library, format, protocol or file name, unless they used it themselves or will see it on their screen. No abbreviations they did not use.
+- If the plan has a word of its own for something, say the thing in its place. Its title is the only invented name you may use.
+- Be concrete: real objects, real numbers, something they would see happen. Choose an example that anybody can picture.
+- Do not sell it and do not soften it. If the plan answers only part of the request, or answers another question, say so plainly in `leaves_out`.
+- Add nothing that is not in the plan.
+- Before you answer, read every sentence as a friend who has never written a line of code. Rewrite each one that would make them stop.
+
+The fields may not repeat each other. Plain text only: no headings, links or bold."""
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -400,6 +422,7 @@ def _assemble(
         _render_brief(brief),
         "## Ground rules",
         tools,
+        "" if kind is RoundKind.SYNTHESIS else PLAIN,
         QUOTING if material else "",
         material,
         task,
@@ -417,6 +440,20 @@ class TemplateCompiler:
 
     def read_brief(self, brief: IdeationBrief) -> str:
         return _join(READ_TASK, _render_brief(brief))
+
+    def explain(self, brief: IdeationBrief, directives: list[UserDirective], blueprint: ChampionBlueprint) -> str:
+        return _join(
+            EXPLAIN_TASK,
+            QUOTING,
+            _render_brief(brief),
+            _field("Added while the debate was running", _bullets([d.text for d in directives])) if directives else "",
+            "## The plan",
+            _field("Title", _quote(blueprint.codename)),
+            _field("In one line", _quote(blueprint.tagline)),
+            _quote(blueprint.executive_pitch),
+            _field("Why it won", _quote(blueprint.why_it_won)),
+            _quote(blueprint.architecture_markdown),
+        )
 
     def diverge(self, brief: IdeationBrief, directives: list[UserDirective], seat: int = 0) -> str:
         if brief.web_research:

@@ -34,7 +34,7 @@ from .reel import Reel
 from .reveal import RevealScreen
 from .screens import ArenaScreen, QuitScreen
 from .state import ArenaState
-from .story import CARDS
+from .story import CARDS, prompt_text
 from .theme import THEMES, View
 from .widgets import WhisperBar
 
@@ -190,6 +190,22 @@ class WarRoomApp(App):
         self.set_mode(session.mode)
         self.push_screen(ArenaScreen())
         self._run = asyncio.create_task(self._drive())  # not a Textual worker: only we may cancel it, and once
+
+    def open_result(self, session: RunSession) -> None:
+        """The end of an old debate, without watching it. One that has no winner is played instead."""
+        state, long_ago = ArenaState(), self.clock() - 10_000
+        for event in session.replay.events:
+            state.apply(event, long_ago)
+        if state.unmasked is None:
+            self.begin(session)
+            return
+        self.session, self.gate, self._run, self._stop, self.reel = session, None, None, None, None
+        self.events = session.replay.events
+        self.state = self._live = state
+        self.holding = self.showing_prompt = False
+        self.set_mode(session.mode)
+        self.push_screen(ArenaScreen())
+        self.show_reveal(again=True)
 
     async def _drive(self) -> None:
         try:
@@ -373,6 +389,10 @@ class WarRoomApp(App):
             self._card_gone = self.state.round_at
             self._go_on.set()
         self.tick()
+
+    def copy_prompt(self) -> None:
+        self.copy_to_clipboard(prompt_text(self.state.brief))
+        self.notify("Your prompt is copied", markup=False)
 
     def freeze(self) -> None:
         if self._frozen_at is None:

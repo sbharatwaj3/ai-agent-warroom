@@ -41,6 +41,7 @@ from crucible.contracts import (
 )
 
 from . import answers, scoring
+from .explain import explain
 from .exports import RunResult, blueprint_from_pitch, write_files
 from .session import Ask, LiveSession, Unplayable
 from .steering import cancel_and_wait
@@ -63,6 +64,7 @@ class CrucibleEngine(LiveSession):
         seed: int | None = None,
         reveal_pause: float = 0.35,
         read_brief: bool = False,
+        plain_words: bool = False,
     ) -> None:
         """Without a store the run is kept in memory only; the exported files are written either way."""
         super().__init__(brief, providers, store or Store(Path(":memory:")), mock=mock)
@@ -71,6 +73,7 @@ class CrucibleEngine(LiveSession):
         self.runs_dir = runs_dir or default_runs_dir()
         self.reveal_pause = reveal_pause
         self.read_brief = read_brief
+        self.plain_words = plain_words
         self.attacks: list[AttackRecord] = []
         self._rng = random.Random(seed)
         self._answered: dict[str, tuple[str, list[str]]] = {}  # survivor -> most useful attack, all answered
@@ -352,7 +355,7 @@ class CrucibleEngine(LiveSession):
             ask = Ask(prompt, ChampionSynthesisResponse, read=lambda answer: answer)
             for writer in writers:
                 if answer := await self._turn(writer, RoundKind.SYNTHESIS, ask, attempt):
-                    return writer, answer
+                    return writer, await self._explained(champion, directives, writer, answer)
                 if attempt.is_set():
                     break
                 last = writer == writers[-1]
@@ -363,10 +366,23 @@ class CrucibleEngine(LiveSession):
         announce = partial(self._announce_round, RoundKind.SYNTHESIS)
         writer, answer = await self._steering.play(announce, work, last_round=True)
         if answer:
-            written = answer.model_dump()
+            written = answer
         else:
             written = blueprint_from_pitch(champion, self.brief, self._steering.directives, self.attacks)
         self._finish(champion, ballots, tally, writer, written | {"codename": champion.codename})
+
+    async def _explained(
+        self, champion: ConceptPitch, directives: list[UserDirective], writer: AgentId, answer: ChampionSynthesisResponse
+    ) -> dict[str, Any]:
+        """The written part of the blueprint, with its plain version if somebody manages one."""
+        written = answer.model_dump()
+        if self.plain_words:
+            plan = ChampionBlueprint(
+                champion_slot=champion.slot_id, origin_agent=champion.author, **written | {"codename": champion.codename}
+            )
+            plain = await explain(self.providers, self.compiler, self.brief, directives, plan, writer)
+            written["plain"] = plain and plain.model_dump()
+        return written
 
     def _finish(
         self,

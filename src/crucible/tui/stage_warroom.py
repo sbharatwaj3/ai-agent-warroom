@@ -126,8 +126,8 @@ def _burners(v: View) -> list:
 
 def _scouting(c: Canvas, m: int, y: int, h: int, v: View, ports) -> None:
     """Round one: what each model finds is ore, sinking into one wide pool."""
-    lanes = min(6, h // 3)
-    draw_melt(c, m, y + lanes - 1, c.w - 2 * m, h - lanes + 1, v.now, T.bg, _burners(v))
+    lanes = min(6, h // 4)
+    draw_melt(c, m, y + lanes + 1, c.w - 2 * m, h - lanes - 1, v.now, T.bg, _burners(v))
     for agent, (x, w) in zip(v.s.agents.values(), _lanes(c, m, _side(c), len(v.s.agents)), strict=False):
         found = [q for q in reversed(v.s.searches) if q.agent is agent.id][1 if agent.kind == "search" else 0 :]
         inset = WIDTH[c.w >= 130] + 2

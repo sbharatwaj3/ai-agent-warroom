@@ -53,7 +53,7 @@ def build_session(
     pause = {"reveal_pause": 0} if mock and speed == 0 else {}
     providers = build_providers(mock=mock, speed=speed, picks=picks, gate=gate)
     return CrucibleEngine(
-        brief, providers, TemplateCompiler(), store=Store(), mock=mock, read_brief=True, **pause
+        brief, providers, TemplateCompiler(), store=Store(), mock=mock, read_brief=True, plain_words=True, **pause
     )
 
 

@@ -6,15 +6,17 @@ import re
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
-from textual.widgets import Markdown
+from textual.containers import Horizontal, VerticalScroll
+from textual.content import Content
+from textual.widgets import Button, Markdown
 
 from crucible.contracts import AgentId, ChampionBlueprint
 
 from .arena_canvas import BOLD, Canvas, CanvasView
 from .lettering import SMALL, draw_banner, name_plate
-from .screens import Animated, GraveyardScreen
+from .screens import Animated, GraveyardScreen, hexes
 from .state import ArenaState, clean
+from .story import prompt_text
 from .text import cells, fit, wrap
 from .theme import GLYPHS, NAMES, THEMES
 from .unmask import AUTHOR, Story, draw_unmask
@@ -95,8 +97,12 @@ class Unveil(CanvasView):
 class RevealScreen(Animated):
     BINDINGS = [
         Binding("enter", "build_it", show=False),
+        Binding("f", "spec", show=False),
         Binding("b", "build", show=False),
         Binding("c", "copy", show=False),
+        Binding("s", "copy_spec", show=False),
+        Binding("p", "copy_prompt", show=False),
+        Binding("e", "explain", show=False),
         Binding("g", "graveyard", show=False),
         Binding("r", "reel", show=False),
         Binding("h", "home", show=False),
@@ -112,11 +118,17 @@ class RevealScreen(Animated):
             clean(self.blueprint.codename), self.blueprint.origin_agent, list(state.agents), state.fix()
         )
         self.settled = False
-        self.showing_build = False
+        self.view = "plain" if self.blueprint.plain else "spec"  # or "build"
+        self.explaining = False
 
     def compose(self) -> ComposeResult:
         self.unveil = Unveil(id="unveil")
         yield self.unveil
+        with Horizontal(id="shelf"):
+            for name in ("spec", "copy_spec", "copy_prompt", "explain"):
+                button = Button("", id=name, compact=True, action=f"screen.{name}")
+                button.can_focus = False  # Enter belongs to building it
+                yield button
         with VerticalScroll(id="reading", classes="page"):
             yield Markdown(self.page(), open_links=False)
         yield KeyLine(id="keys")
@@ -130,13 +142,26 @@ class RevealScreen(Animated):
 
     def page(self) -> str:
         b = self.blueprint
-        if self.showing_build:
+        if self.view == "build":
             return b.build_prompt_markdown
+        if self.view == "plain":
+            asked = "\n".join(f"> {line}" for line in prompt_text(self.state.brief).splitlines())
+            parts = [b.plain.markdown(), "## Your prompt", asked, "## Who wrote what", self._authors()]
+            return "\n\n".join([*parts, "This is the short version. The full spec (f) is what a builder works from."])
         parts = [b.executive_pitch, "## Why it won", b.why_it_won, tidy(b.architecture_markdown)]
         for title, items in (("What you asked for", b.directives_honored), ("Sources", b.sources)):
             if items:
                 parts += [f"## {title}", "\n".join(f"- {item}" for item in items)]
         return "\n\n".join([*parts, "## Who wrote what", self._authors()])
+
+    def spec(self) -> str:
+        """Everything another AI needs to know, starting with what was asked. Not a word of it is simplified."""
+        b = self.blueprint
+        parts = [f"# {b.codename}", b.tagline, "## What was asked for", prompt_text(self.state.brief), "## The idea", b.executive_pitch,
+                 "## Why it won", b.why_it_won, tidy(b.architecture_markdown), "## What to build", b.build_prompt_markdown]  # fmt: skip
+        if b.sources:
+            parts += ["## Sources", "\n".join(f"- {source}" for source in b.sources)]
+        return "\n\n".join(parts)
 
     def _authors(self) -> str:
         rows = ["| Idea | Written by | In the end |", "| --- | --- | --- |"]
@@ -196,7 +221,7 @@ class RevealScreen(Animated):
     def keys(self) -> list[tuple[str, str]]:
         if not self.settled:
             return [("any key", "name the author" if self.age < AUTHOR else "open the blueprint")]
-        what = "blueprint" if self.showing_build else "build prompt"
+        what = "blueprint" if self.view == "build" else "build prompt"
         out = [("Enter", "watch it being built" if self.state.mock else "build it")] if self.app.can_build else []
         out += [("b", what), ("c", "copy"), ("r", "replay")]
         if self.state.graveyard():
@@ -204,7 +229,9 @@ class RevealScreen(Animated):
         return [*out, ("Esc", "arena"), *([("h", "home")] if self.app.can_go_home else []), ("q", "quit")]
 
     def check_action(self, action: str, parameters: tuple) -> bool:
-        if action in ("build", "copy", "graveyard", "reel"):
+        if action == "explain":
+            return self.settled and self.can_explain
+        if action in ("build", "copy", "graveyard", "reel", "spec", "copy_spec", "copy_prompt"):
             return self.settled
         if action == "build_it":
             return self.settled and self.app.can_build
@@ -214,18 +241,74 @@ class RevealScreen(Animated):
 
     # --- keys -------------------------------------------------------------------------------------
 
-    async def action_build(self) -> None:
-        self.showing_build = not self.showing_build
+    async def _show(self, view: str) -> None:
+        first = "plain" if self.blueprint.plain else "spec"
+        self.view = first if view == self.view else view  # the same key leads back
         await self.query_one(Markdown).update(self.page())
         self.query_one("#reading").scroll_home(animate=False)
         self.show_keys()
+
+    async def action_build(self) -> None:
+        await self._show("build")
+
+    async def action_spec(self) -> None:
+        await self._show("spec")
 
     def action_build_it(self) -> None:
         self.app.build_this()
 
     def action_copy(self) -> None:
         self.app.copy_to_clipboard(self.page())
-        self.app.notify("Build prompt copied" if self.showing_build else "Blueprint copied", markup=False)
+        what = {"plain": "Short version", "spec": "Blueprint", "build": "Build prompt"}[self.view]
+        self.app.notify(f"{what} copied", markup=False)
+
+    def action_copy_spec(self) -> None:
+        self.app.copy_to_clipboard(self.spec())
+        self.app.notify("Full spec copied, with your prompt on top. Paste it into any AI.", markup=False)
+
+    def action_copy_prompt(self) -> None:
+        self.app.copy_prompt()
+
+    # --- the short version of an old debate ---------------------------------------------------------
+
+    @property
+    def can_explain(self) -> bool:
+        s = self.state
+        return bool(self.blueprint.plain is None and not self.explaining and s.finished and not s.mock and s.run_id and hasattr(self.app.desk, "explain"))
+
+    def action_explain(self) -> None:
+        self.explaining = True
+        self.show_keys()
+        self.run_worker(self._explain(), exit_on_error=False)
+
+    async def _explain(self) -> None:
+        try:
+            self.blueprint = await self.app.desk.explain(self.state.run_id)
+        except Exception as error:  # no model ready, say
+            self.app.notify(f"It could not be explained: {error}", severity="error", markup=False)
+        else:
+            self.state.unmasked["blueprint"] = self.blueprint.model_dump(mode="json")
+            await self._show("plain")
+        finally:
+            self.explaining = False
+            self.show_keys()
+
+    def show_keys(self) -> None:
+        super().show_keys()
+        back = "back to the short version" if self.blueprint.plain else "blueprint"
+        labels = {
+            "spec": ("f", back if self.view == "spec" else "read the full spec") if self.blueprint.plain else None,
+            "copy_spec": ("s", "copy the full spec"),
+            "copy_prompt": ("p", "copy your prompt"),
+            "explain": ("", "Explaining it, about a minute...") if self.explaining else ("e", "explain it in plain words") if self.can_explain else None,
+        }
+        accent = f"bold {hexes(self.palette.accent)}"
+        for button in self.query("#shelf Button"):
+            words = labels[button.id]
+            button.display = words is not None
+            if words:
+                button.label = Content.assemble((words[0], accent), (" " if words[0] else "") + words[1])
+                button.refresh(layout=True)  # a new label alone does not make room for itself
 
     def action_graveyard(self) -> None:
         self.app.push_screen(GraveyardScreen(self.state))

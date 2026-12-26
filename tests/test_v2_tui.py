@@ -485,7 +485,7 @@ async def test_a_stopped_build_can_be_gone_on_with_from_the_list():
     from crucible.engine.store import Store
 
     store = Store()
-    ids = [store.create_run(IdeationBrief(topic=topic), mock=True) for topic in ("a lamp", "a clock")]
+    ids = [store.create_run(IdeationBrief(topic=topic), mock=False) for topic in ("a lamp", "a clock")]
     store.finish_run(ids[0], "aborted", 10)
     store.finish_run(ids[1], "completed", 10)
     store.close()

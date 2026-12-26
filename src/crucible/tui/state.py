@@ -294,6 +294,7 @@ class ArenaState:
         self.fatal: str | None = None
         self.finished = False
         self.export_dir = ""
+        self.run_id = ""
         self.last_ms = 0
         self.last_at = 0.0
         self.busy_until = 0.0
@@ -409,6 +410,7 @@ class ArenaState:
         ms = self.last_ms
         self.__init__()  # a replay that jumps back starts here: nothing of the old run may survive
         self.last_ms, self.last_at = ms, now
+        self.run_id = p.get("run_id", "")
         self.topic, self.mock, self.recorded_mode = clean(p["topic"]), p["mock"], ArenaMode(p["mode"])
         versions = p.get("models", {})
         self.agents = {AgentId(a): Agent(AgentId(a), since=now, model=versions.get(a, "")) for a in p["agents"]}

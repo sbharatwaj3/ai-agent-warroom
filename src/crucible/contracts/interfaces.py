@@ -13,6 +13,7 @@ from .models import (
     AgentId,
     ArenaMode,
     AttackRecord,
+    ChampionBlueprint,
     ConceptPitch,
     IdeationBrief,
     RankedBallot,
@@ -114,6 +115,10 @@ class PromptCompiler(Protocol):
         ballots: list[RankedBallot],
         runners_up: list[ConceptPitch],
     ) -> str: ...
+
+    def explain(self, brief: IdeationBrief, directives: list[UserDirective], blueprint: ChampionBlueprint) -> str:
+        """Asks for a PlainSummary."""
+        ...
 
 
 class ReplayPort(Protocol):

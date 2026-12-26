@@ -35,11 +35,25 @@ EFFORT_WORDS = {
     "high": "The usual choice.",
     "max": "The models think longest. Slow, and uses the most.",
 }
+# (what kind of question it is, its short form for the list, the prompt itself). They double as lessons: each one says what
+# was tried, what matters and what there is to work with.
 EXAMPLES = (
-    "I keep losing touch with friends who moved away. What could I build that really fixes that?",
-    "A birthday party for a ten-year-old who hates parties",
-    "A side project that a student could finish in two weekends and be proud of",
-)
+    ("Fix something", "Friday night dies in the group chat",
+     "Every Friday my six friends and I spend an hour in the group chat deciding what to do, and then nobody does anything. "
+     "Polls and shared calendars did not help. Find something that gets us out of the door by seven."),
+    ("Build something", "One weekend, and strangers say “wait, show me that again”",
+     "I can program a little and I have one free weekend. Give me something to build that makes people say “wait, show me that "
+     "again”. I like cooking, old maps and music, but surprise me. It has to run on an ordinary laptop and cost nothing."),
+    ("Rescue an idea", "Neighbours sharing leftovers, if only they trusted each other",
+     "My idea: neighbours give away leftovers instead of throwing them out. Two things worry me. Nobody trusts food from a "
+     "stranger, and it is useless until half the street takes part. Find the version that works, or a better answer to the same waste."),
+    ("Plan something", "A 40th birthday for somebody who hates attention",
+     "My sister turns 40 in six weeks. She hates being the centre of attention and loves puzzles, long walks and terrible films. "
+     "There are 15 of us, 300 euros and one Saturday. Plan a day she will still talk about in ten years."),
+    ("Start something", "A small business on two evenings a week",
+     "I have two evenings a week, 500 euros and good hands: I repair bikes and furniture for friends. I want to earn something with "
+     "that by the end of next month, without followers, ads or selling a course. What should I start?"),
+)  # fmt: skip
 
 
 class PromptBox(TextArea):
@@ -59,7 +73,7 @@ class PromptBox(TextArea):
 
 
 class Examples(Static, can_focus=True):
-    """Three prompts to borrow."""
+    """Prompts to borrow."""
 
     BINDINGS = [
         Binding("up", "move(-1)", show=False), Binding("down", "move(1)", show=False),
@@ -69,18 +83,19 @@ class Examples(Static, can_focus=True):
 
     def render(self) -> Text:
         t = THEMES[self.app.mode]
-        out = Text("Or start from one of these:\n", Style(color=hexes(t.dim)))
-        for i, words in enumerate(EXAMPLES):
+        out = Text("Or start from one of these, and change it as you like:\n", Style(color=hexes(t.dim)), no_wrap=True, overflow="ellipsis")
+        for i, (kind, short, _) in enumerate(EXAMPLES):
             here = self.has_focus and i == self.index
             out.append("› " if here else "  ", Style(color=hexes(t.accent), bold=True))
-            out.append(words + "\n", Style(color=hexes(t.accent if here else t.dim), underline=here))
+            out.append(f"{kind:<17}", Style(color=hexes(t.accent if here else t.text)))
+            out.append(short + "\n", Style(color=hexes(t.accent if here else t.dim), underline=here))
         return out
 
     def action_move(self, by: int) -> None:
         self.index = (self.index + by) % len(EXAMPLES)
 
     def action_take(self) -> None:
-        self.screen.borrow(EXAMPLES[self.index])
+        self.screen.borrow(EXAMPLES[self.index][2])
 
     def on_click(self, event) -> None:
         if 1 <= event.y <= len(EXAMPLES):

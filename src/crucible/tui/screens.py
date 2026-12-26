@@ -152,6 +152,7 @@ class ArenaScreen(Animated):
         Binding("enter", "go_on", show=False),
         Binding("space", "freeze", show=False),
         Binding("i", "prompt", show=False),
+        Binding("c", "copy_prompt", show=False),
         Binding("question_mark", "help", show=False),
         Binding("h", "home", show=False),
         Binding("slash", "whisper", show=False),
@@ -202,8 +203,9 @@ class ArenaScreen(Animated):
         app = self.app
         over = app.overlay
         if app.holding or over == "prompt":
+            copy = [("c", "copy your prompt")] if over == "prompt" else []
             go = "back" if app.showing_prompt else "go on" if app.holding else "watch them work"
-            return [("Enter", go), *([("/", "add a rule")] if self._can_whisper() else []), ("q", "quit")]
+            return [("Enter", go), *([("/", "add a rule")] if self._can_whisper() else []), *copy, ("q", "quit")]
         out = [("Enter", "close this")] if over else []
         out += [("/", "add a rule")] if self._can_whisper() else []
         if app.replay is None and not app.state.finished:
@@ -295,6 +297,10 @@ class ArenaScreen(Animated):
         if self.app.state.brief:
             self.app.showing_prompt = not self.app.showing_prompt
             self.tick()
+
+    def action_copy_prompt(self) -> None:
+        if self.app.state.brief:
+            self.app.copy_prompt()
 
     def action_help(self) -> None:
         self.app.push_screen(HelpScreen())
@@ -454,9 +460,9 @@ class QuitScreen(ModalScreen):
 
     def on_mount(self) -> None:
         if self.app.state.build:
-            self._say("Stop the build?", "The models are stopped. Parts that have joined are kept: `warroom resume` goes on from there.", True)
+            self._say("Stop the build?", "Every model stops at once and uses nothing more of your plans. Parts that have joined are kept: `warroom resume` goes on from there.", True)
         else:
-            self._say("Stop the run?", "The models are stopped. What has been said so far is saved, but there is no winner.", True)
+            self._say("Stop the run?", "Every model stops at once and uses nothing more of your plans. What has been said so far is saved, but there is no winner.", True)
 
     def _say(self, head: str, body: str, ask: bool) -> None:
         t = THEMES[self.app.mode]

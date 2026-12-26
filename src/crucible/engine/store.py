@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from crucible.contracts import AgentId, ArenaEvent, ArenaMode, IdeationBrief
+from crucible.contracts import AgentId, ArenaEvent, ArenaMode, IdeationBrief, PlainSummary
 
 from .exports import RunResult, slugify, write_files
 from .scoring import killing_attack, standing
@@ -152,6 +152,18 @@ class Store:
     def load_result(self, run_id: str) -> RunResult | None:
         row = self._db.execute("SELECT result FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         return RunResult.model_validate_json(row["result"]) if row and row["result"] else None
+
+    def add_plain(self, run_id: str, plain: PlainSummary) -> None:
+        """Give an old run the plain version it was made without, in its result and in its recording."""
+        result, events = self.load_result(run_id), self.load_events(run_id)
+        result.blueprint.plain = plain
+        with self._db:
+            self._db.execute("UPDATE runs SET result = ? WHERE run_id = ?", (result.model_dump_json(), run_id))
+            for event in events:
+                if event.event_type == "champion_unmasked":
+                    event.payload["blueprint"]["plain"] = plain.model_dump()
+                    row = (event.model_dump_json(), run_id, event.seq)
+                    self._db.execute("UPDATE events SET data = ? WHERE run_id = ? AND seq = ?", row)
 
     def resolve_run_id(self, ref: str) -> str:
         """Accepts "latest", an id or an unambiguous start of one. LookupError messages are for the user."""

@@ -12,13 +12,13 @@ from crucible.contracts import AgentId, AgentVisualState
 from .arena_canvas import Canvas, legible, mix
 from .theme import C, G, Theme
 
-WIDTH = {True: 12, False: 5}  # cells, by `big`; five rows and three rows high
+WIDTH = {True: 12, False: 7}  # cells, by `big`; five rows and three rows high
 QUADRANTS = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"  # index = upper left 1, upper right 2, lower left 4, lower right 8
 
 # Claude Code draws in quarter cells, so these stay characters.
 _MASCOT = {
     True: ((" ▐▛███▜▌ ", "▝▜█████▛▘", "  ▘▘ ▝▝  "), (" ▐▛███▛█ ", "▝▜██████▀", " ▝▝   ▝▝ ")),
-    False: (("▐▛█▜▌", "▝███▘", " ▘ ▝ "), ("▐▜█▛▌", "▝███▘", " ▘ ▝ ")),
+    False: ((" █▜█▛█ ", "▀█████▀", " ▝▝ ▘▘ "), (" █▛██▜ ", "▀█████▀", " ▘▘ ▝▝ ")),
 }
 # Antigravity: one colour per half cell, as captured. "-" is empty.
 _ARCH_BIG = """
@@ -65,7 +65,7 @@ def _own(color: int, agent: AgentId, theme: Theme) -> int:
 def draw_emblem(
     c: Canvas, x: int, y: int, agent: AgentId, state: AgentVisualState, theme: Theme, now: float, big: bool = True
 ) -> None:
-    """At cell (x, y): 12x5 cells when big, 5x3 otherwise."""
+    """At cell (x, y): 12x5 cells when big, 7x3 otherwise."""
     main, light = theme.agents[agent]
     moving = state not in (AgentVisualState.IDLE, AgentVisualState.DONE, AgentVisualState.ERROR)
     breath = 0.62 + 0.12 * sin(now * 1.6) if state is AgentVisualState.IDLE else 1.0 if moving else 0.8
@@ -81,12 +81,14 @@ def draw_emblem(
             _glyphs(c, x + (1 if big else 0), y + row + (1 if big else 0), cells, shade(main))
     elif agent.family is G:
         width = WIDTH[big]
+        x += 0 if big else 1  # the small ones are five wide, the mascot needs seven
         for px, py, color in _ARCH[big]:
             away = abs(px / width - (now * 0.6 % 1.6 - 0.3))
             lift = max(0.0, 1 - away * 5) * 0.75 if moving else 0.0
             c.px(x + px, y * 2 + py, shade(_own(color, agent, theme), lift))
     else:
         on = not moving or now * 1.4 % 1 < 0.6
+        x += 0 if big else 1
         for py, line in enumerate(_PROMPT[big]):
             for px, bit in enumerate(line):
                 if bit == "#" or bit == "_" and on:

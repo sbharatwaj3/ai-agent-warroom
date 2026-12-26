@@ -79,7 +79,7 @@ async def test_asking_wants_words_and_somebody_to_answer_them():
         await pilot.press("enter")
         await settle(pilot, lambda: "Write what they should work on first" in seen(app))
         await pilot.press("tab", "down", "enter")  # borrow the second example
-        assert "birthday" in app.screen.query_one("#topic").text
+        assert "one free weekend" in app.screen.query_one("#topic").text
         await pilot.press("enter")
         await settle(pilot, lambda: app.focused.id == "lineup")
         await pilot.press("space", "right", "space", "right", "space", "enter")
@@ -175,6 +175,7 @@ async def test_my_models_tells_how_to_add_one_and_tests_the_rest():
 async def test_a_past_debate_can_be_watched_and_left():
     app, desk = office()
     session = desk.demo(ArenaMode.STUDIO, None)
+    session.mock = False  # demos are not kept in this list
     for provider in session.providers.values():
         provider.speed = 0
     session.reveal_pause = 0

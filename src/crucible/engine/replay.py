@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from crucible.contracts import ArenaMode, EventCallback, RoundKind
+from crucible.contracts import ArenaEvent, ArenaMode, EventCallback, RoundKind
 
 from .store import Store
 
@@ -36,6 +36,11 @@ class ReplaySession:
     @property
     def replay(self) -> ReplaySession:
         return self
+
+    @property
+    def events(self) -> list[ArenaEvent]:
+        """All of it at once, for whoever only wants the end."""
+        return list(self._events)
 
     def toggle_pause(self) -> None:
         self.paused = not self.paused

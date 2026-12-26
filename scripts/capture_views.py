@@ -38,7 +38,7 @@ PACE = {
     "node_tool_activity": 0.7, "node_status": 0.8, "gauntlet_attack": 2.2, "gauntlet_verdict": 1.2, "node_merged": 1.5,
     "duel_started": 1.0, "duel_cell_result": 0.6, "duel_winner": 9.0, "build_completed": 1.0,
 }  # fmt: skip
-# name -> (event type, which one, seconds after it, keys to press first)
+# name -> (event type, which one (-1: just before the first), seconds after it, keys to press first)
 COMMON = {
     "0a_prompt_sent": ("round_started", 0, 1.0, []),
     "0b_prompt_read": ("brief_read", 0, 5.0, []),
@@ -85,6 +85,8 @@ MOMENTS[ArenaMode.WARROOM] |= {
     "guide3": ("", 0, 2.0, ["w", *["enter"] * 2]),
     "guide4": ("", 0, 2.0, ["w", *["enter"] * 3]),
     "guide5": ("", 0, 2.0, ["w", *["enter"] * 4]),
+    "guide6": ("", 0, 2.0, ["w", *["enter"] * 5]),
+    "1a_searching": ("pitch_submitted", -1, 0.3, []),
     "ask1": ("", 0, 2.0, ["a"]),
     "ask2": ("", 0, 2.0, ["a", "x", "enter"]),
     "ask2_choice": ("", 0, 2.0, ["a", "x", "enter", "right", "right", "space", "left"]),
@@ -126,7 +128,7 @@ async def record(mode: ArenaMode, models: str) -> list[ArenaEvent]:
     with tempfile.TemporaryDirectory() as runs:
         engine = CrucibleEngine(
             demo_brief(mode), build_providers(mock=True, speed=0, picks=picks), TemplateCompiler(),
-            runs_dir=Path(runs), mock=True, seed=5, reveal_pause=0, read_brief=True,
+            runs_dir=Path(runs), mock=True, seed=5, reveal_pause=0, read_brief=True, plain_words=True,
         )
 
         async def sink(event: ArenaEvent) -> None:
@@ -194,8 +196,8 @@ async def capture(
             after_duel = max((e.seq for e in events if e.event_type == "duel_winner"), default=0)
             kind, events = "gauntlet_attack", [e for e in events if e.event_type != "gauntlet_attack" or e.seq > after_duel]
         fitting = [e for e in events if e.event_type == kind and not (broken and e.payload["passed"])]
-        moment = fitting[: nth + 1][-1]  # a small table has fewer of them
-        shown = events[: events.index(moment) + 1]
+        moment = fitting[: max(nth, 0) + 1][-1]  # a small table has fewer of them
+        shown = events[: events.index(moment) + (nth >= 0)]  # -1: the last thing before the first of them
     else:
         app, shown = WarRoomApp(desk=Desk(), mode=mode, clock=clock), []
     app.explain = False  # the events come by hand here, so nothing may wait for a scene to end

@@ -162,6 +162,12 @@ def draw_card(c: Canvas, v: View, t: Theme, go: str) -> None:
     right(c, x + w - 4, y + 1, go, t.accent)
 
 
+def prompt_text(brief: dict) -> str:
+    """The user's own words, as they would paste them somewhere else."""
+    rules = brief.get("constraints", [])
+    return "\n".join([brief.get("topic", ""), *(["", "It must:", *(f"- {rule}" for rule in rules)] if rules else [])])
+
+
 # --- the prompt, taken apart ------------------------------------------------------------------------
 
 READ, SPLIT, SENT = 1.6, 2.4, 4.6  # when the prompt has been read out, comes apart, and has been handed over
@@ -196,7 +202,8 @@ def draw_prompt(c: Canvas, v: View, t: Theme) -> None:
     w = c.w - 2 * m
     y = 2 if roomy else 0
     c.text(m, y, "Your prompt", t.accent, attr=BOLD)
-    lines = wrap(s.topic, w - 4, 5 if roomy else 3)
+    c.text(m + 13, y, "c copies it", t.dim)
+    lines = wrap(s.topic, w - 4, max(5, c.h - 28) if roomy else 3)  # the rest needs 28 rows
     top, high = y + 1, len(lines) + 2
     c.fill(m, top, w, high, t.raised)
     sweep = (age / READ) * (sum(map(len, lines)) + 12) if age < READ or s.reading is None else 1e9
@@ -288,6 +295,7 @@ KEY_HELP = (
     ("/ then !", "restart this step with your rule"),
     ("space", "freeze the picture; the models keep working"),
     ("i", "your prompt, and how it was understood"),
+    ("c", "copy your prompt"),
     ("m", "look at the same debate in another room"),
     ("g", "the ideas that were given up, and why"),
     ("t", "everything that was said so far"),

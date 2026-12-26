@@ -82,6 +82,11 @@ QuitScreen { align: center middle; background: $background 70%; }
 #unveil { height: 1fr; }
 #reading { display: none; height: 1fr; }
 RevealScreen.settled #reading { display: block; }
+#shelf { display: none; height: 1; margin-top: 1; padding: 0 3; }
+RevealScreen.settled #shelf { display: block; }
+RevealScreen.-wide #shelf { padding: 0 33; }
+#shelf Button { width: auto; min-width: 0; height: 1; padding: 0 1; margin-right: 2; background: $raised; color: $foreground; text-style: none; }
+#shelf Button:hover { background: $primary 30%; }
 
 /* The explaining rows */
 #strip { dock: top; height: 2; }
@@ -103,7 +108,7 @@ AskScreen.-wide #keys, AskScreen.-wide #go, HomeScreen.-wide #keys { padding: 0 
 .step TextArea:focus, .field > Choice:focus { background-tint: $primary 14%; }
 #topic { height: 5; margin-bottom: 1; padding: 1 2; }
 .-wide #topic { height: 8; }
-#examples { height: 4; margin-bottom: 1; }
+#examples { height: 6; margin-bottom: 1; }
 .field { height: auto; margin-bottom: 1; }
 .field > Label { width: 18; color: $dim; }
 .field > TextArea { width: 1fr; }

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
 from textual.widgets import Static
 
-from crucible.contracts import FAMILIES, AgentId, AgentVisualState, ArenaMode
+from crucible.contracts import FAMILIES, AgentId, AgentVisualState, ArenaMode, RunSession
 
 from .arena_canvas import BOLD, Canvas, CanvasView, mix
 from .factory_canvas import Floor
@@ -155,7 +157,8 @@ PAGES = (
      "the plan first and decide. It also works with a plan you already have, or inside a project of yours."),
     ("While it runs",
      "A real debate takes 10 to 20 minutes and uses the plans you already have: there is nothing to pay here and no key to "
-     "paste. You can leave it alone. When it is done, the plan is saved in the folder named warroom in your home folder."),
+     "paste. You can leave it alone. When it is done, the winner is explained in plain words, with the full plan behind it. Both "
+     "are saved in the folder named warroom in your home folder."),
 )  # fmt: skip
 STEP_WORDS = (
     ("Pitch", "Each model invents two ideas alone."),
@@ -169,7 +172,7 @@ KEYS = (
     ("space", "freeze the picture to read in peace; the models keep working"),
     ("i", "show your prompt again, and how it was understood"),
     ("?", "explain what is on the screen"),
-    ("q", "quit; it asks first"),
+    ("q", "quit; it asks first, and then every model stops at once"),
 )
 
 
@@ -392,7 +395,7 @@ class PastView(CanvasView, can_focus=True):
         m = 3
         c.text(m, 1, "Past debates and builds", t.accent, attr=BOLD)
         if not runs:
-            c.text(m, 3, "There are none yet. Go back and press a to start one, or d for the demo.", t.text)
+            c.text(m, 3, "There are none yet. Go back and press a to ask something. Demos are not kept here.", t.text)
             return
         room = max(1, (c.h - 4) // 2)
         first = max(0, min(self.chosen - room // 2, len(runs) - room))
@@ -407,7 +410,7 @@ class PastView(CanvasView, can_focus=True):
             if run.run_id in self.screen.open_builds:
                 outcome += ", and the build can go on" if run.champion else ", but can go on"
             by = f", an idea by {NAMES[run.winner]}" if run.winner else ""
-            c.text(m, row + 1, fit(f"{outcome}{by}{'   demo' if run.mock else ''}", c.w - 2 * m), t.dim)
+            c.text(m, row + 1, fit(f"{outcome}{by}", c.w - 2 * m), t.dim)
 
     def action_move(self, by: int) -> None:
         self.chosen = max(0, min(len(self.screen.runs) - 1, self.chosen + by))
@@ -422,6 +425,8 @@ class PastView(CanvasView, can_focus=True):
 class PastScreen(Animated):
     BINDINGS = [
         Binding("g", "go_on", show=False),
+        Binding("r", "read", show=False),
+        Binding("c", "copy_prompt", show=False),
         Binding("escape,p", "app.pop_screen", show=False),
         Binding("q", "app.quit", show=False),
     ]
@@ -445,7 +450,21 @@ class PastScreen(Animated):
 
     def keys(self) -> list[tuple[str, str]]:
         more = [("g", "go on building it")] if self._can_go_on() else []
-        return [*([("↑ ↓", "choose"), ("Enter", "watch it")] if self.runs else []), *more, ("Esc", "back")]
+        read = [("r", "read the result")] if self._has_winner() else []
+        copy = [("c", "copy the prompt")] if self.runs else []
+        return [*([("↑ ↓", "choose"), ("Enter", "watch it")] if self.runs else []), *read, *copy, *more, ("Esc", "back")]
+
+    def _has_winner(self) -> bool:
+        return bool(self.runs) and self.runs[self.view.chosen].champion is not None
+
+    def action_read(self) -> None:
+        if self._has_winner():
+            self._open(self.app.open_result, self.runs[self.view.chosen].run_id)
+
+    def action_copy_prompt(self) -> None:
+        if self.runs:
+            self.app.copy_to_clipboard(self.runs[self.view.chosen].topic)
+            self.app.notify("The prompt is copied", markup=False)
 
     def _can_go_on(self) -> bool:
         return bool(self.runs) and self.runs[self.view.chosen].run_id in self.open_builds
@@ -461,12 +480,15 @@ class PastScreen(Animated):
         self.app.begin(session)
 
     def play(self, run_id: str) -> None:
+        self._open(self.app.begin, run_id)
+
+    def _open(self, how: Callable[[RunSession], None], run_id: str) -> None:
         try:
             session = self.app.desk.replay(run_id)
         except Exception as error:  # an old recording may be unreadable; say so and stay here
             self.app.notify(f"That one cannot be played: {error}", severity="error", markup=False)
             return
-        self.app.begin(session)
+        how(session)
 
 
 __all__ = ["HomeScreen", "GuideScreen", "ModelsScreen", "PastScreen"]

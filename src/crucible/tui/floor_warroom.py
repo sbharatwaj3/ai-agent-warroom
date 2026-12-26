@@ -32,7 +32,7 @@ from .factory_canvas import (
     supports,
     title_row,
 )
-from .icons import draw_emblem
+from .icons import WIDTH, draw_emblem
 from .melt import HOT, draw_melt
 from .state import ease
 from .text import cells, fit
@@ -198,7 +198,7 @@ def _basin(c: Canvas, x: int, y: int, w: int, h: int, part: Part, f: Floor) -> N
     if joined is not None and joined > 2.4:
         if part.builder and h >= 3:  # its maker's mark
             c.fill(x + (w - 9) // 2, y + (h - 3) // 2, 9, 3, mix(STEEL, T.bg, 0.55))
-            draw_emblem(c, x + (w - 5) // 2, y + (h - 3) // 2, part.builder, AgentVisualState.DONE, T, now, big=False)
+            draw_emblem(c, x + (w - WIDTH[False]) // 2, y + (h - 3) // 2, part.builder, AgentVisualState.DONE, T, now, big=False)
         # rivets
         for i in (1, w - 2):
             c.px(x + i, top + 1, STEEL_LIGHT)

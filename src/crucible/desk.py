@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,8 +18,9 @@ from .contracts import (
     ProviderHealth,
     RunSession,
 )
+from .engine.explain import explain
 from .engine.replay import ReplaySession
-from .engine.store import RunSummary, Store, default_runs_dir
+from .engine.store import RunSummary, Store, default_runs_dir, export_run
 from .foundry.checkpoints import Checkpoints
 from .foundry.scheduler import BuildRequest
 from .prompts import TemplateCompiler
@@ -88,9 +90,10 @@ class Desk:
         return self.build(PipelineEntryKind.BUILD, runtime.blueprint_spec(blueprint), picks=self.line_up(), mode=mode, effort=self.settings.effort)
 
     def past(self) -> list[RunSummary]:
+        """The user's own. Demos are recorded too, but nobody comes back for them."""
         store = Store()
         try:
-            return store.list_runs()
+            return [run for run in store.list_runs() if not run.mock]
         finally:
             store.close()
 
@@ -105,8 +108,30 @@ class Desk:
     def resume(self, run_id: str) -> BuildSession:
         return runtime.resume_foundry(run_id, picks=self.line_up)
 
+    async def explain(self, run_id: str) -> ChampionBlueprint:
+        """The winner of an old debate in plain words, kept from then on. RuntimeError if nobody could."""
+        store = Store()
+        try:
+            result = store.load_result(run_id)
+            providers = build_providers(picks=self.line_up())
+            brief, blueprint = result.brief, result.blueprint
+            plain = await explain(providers, TemplateCompiler(), brief, result.directives, blueprint, result.written_by)
+            if plain is None:
+                raise RuntimeError("no model could do it right now. My models on the home screen can check them")
+            store.add_plain(run_id, plain)
+            _export_again(store, run_id, result.export_dir)
+            return blueprint.model_copy(update={"plain": plain})
+        finally:
+            store.close()
+
     def replay(self, run_id: str) -> RunSession:
         return ReplaySession(Store(), run_id)
+
+
+def _export_again(store: Store, run_id: str, folder: str) -> None:
+    if folder and Path(folder).is_dir():  # one that was thrown away stays away
+        with contextlib.suppress(OSError):
+            export_run(store, run_id)
 
 
 def build_providers_for(family: AgentId) -> dict:

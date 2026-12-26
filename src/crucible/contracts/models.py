@@ -150,6 +150,26 @@ class RankedBallot(BaseModel):
     must_fix_before_build: str = ""
 
 
+class PlainSummary(BaseModel):
+    """The winner, told to the person who asked by a model that did not write it."""
+
+    what_it_is: str = Field(description="What it is and what it does for them, in 2 or 3 short sentences.")
+    example: str = Field(description="One concrete moment of using it, as a tiny story of at most 80 words.")
+    steps: list[str] = Field(description="What the person does and gets, in order. 3 to 5 steps, one sentence each.")
+    covers: list[str] = Field(description="Parts of their request this really answers. At most 4, short.")
+    leaves_out: list[str] = Field(description="Parts of their request it does not answer. At most 4, short; empty if none.")
+    first_version: str = Field(description="What gets built first and how big that is, in 1 or 2 sentences.")
+    doubt: str = Field(description="The best reason it might not work out for them, in 1 or 2 sentences.")
+
+    def markdown(self) -> str:
+        parts = [self.what_it_is, "## Picture this", self.example, "## How you would use it",
+                 "\n".join(f"{i}. {step}" for i, step in enumerate(self.steps, 1))]  # fmt: skip
+        for title, items in (("How it answers what you asked", self.covers), ("What it leaves out", self.leaves_out)):
+            if items:
+                parts += [f"## {title}", "\n".join(f"- {item}" for item in items)]
+        return "\n\n".join([*parts, "## What gets built first", self.first_version, "## The biggest doubt", self.doubt])
+
+
 class ChampionBlueprint(BaseModel):
     champion_slot: str
     origin_agent: AgentId
@@ -162,3 +182,4 @@ class ChampionBlueprint(BaseModel):
     build_prompt_markdown: str
     sources: list[str] = Field(default_factory=list)
     directives_honored: list[str] = Field(default_factory=list)
+    plain: PlainSummary | None = None  # older runs have none until somebody asks for it

@@ -110,6 +110,11 @@ def _blueprint(result: RunResult) -> str:
             "> **Assembled from the pitch.** No model could write the full blueprint, so this is the "
             "champion's own pitch and the debate around it, laid out as is."
         )
+    if blueprint.plain:
+        parts.append(blueprint.plain.markdown())
+    parts += ["## What you asked", _quote(result.brief.topic)]
+    if blueprint.plain:
+        parts.append("# The full spec\n\nEverything from here on is written for whoever builds it, person or AI.")
     parts += [
         blueprint.executive_pitch,
         "## Why it won",
