@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
 from crucible.contracts import RepoProfile, WorkshopError
-from crucible.providers.base import SpawnError, StreamTimeout, child_env, resolve_command, run_streaming
+from crucible.providers.base import child_env, resolve_command
 
 from .checks import run_command
 
@@ -121,7 +122,7 @@ def _escapes(file: str) -> bool:
 def _is_odd(file: str) -> bool:
     """Names that do not work, or mean something else, on some system."""
     return _escapes(file) or any(
-        re.search(r'[\x00-\x1f\x7f\\:*?"<>|]|[. ]$', part) or _RESERVED.fullmatch(part) for part in file.split("/")
+        re.search(r'[\x00-\x1f\x7f\ufffd\\:*?"<>|]|[. ]$', part) or _RESERVED.fullmatch(part) for part in file.split("/")
     )
 
 
@@ -191,6 +192,7 @@ class WorktreeManager:
         self._base = base
         self._start = ""  # the commit the integration branch began at
         self._common = self.root / ".git"
+        self._program: list[str] | None = None  # looking for it takes as long as running it
         self._settings = dict(SETTINGS)
         self._known: dict[str, Checkout] = {}
         self._merged: tuple[str, str] | None = None  # the integration branch before and after the last merge
@@ -236,7 +238,7 @@ class WorktreeManager:
             if _escapes(file):
                 raise WorkshopError(f"{file!r} is not a file of this project.")
         start, now = await self._span(name)
-        await self._put_back(await self._checkout(name), start, now, only=files)
+        await self._put_back(await self._checkout(name), start, await self._delta(start, now.tree), now.links, only=files)
 
     @_whole
     async def commit(self, name: str, message: str) -> str | None:
@@ -304,9 +306,12 @@ class WorktreeManager:
         """Undo everything since `before` except in the files of `keep`. Returns what had to be undone."""
         here = await self._at(path)
         now = await self._see(here)
+        if now == before:
+            return []
         links = now.links - before.links
-        files = [f for f in {*await self._delta(before.tree, now.tree), *links} if f not in keep]
-        await self._put_back(here, before.tree, now, only=files)
+        delta = await self._delta(before.tree, now.tree)
+        files = [f for f in {*delta, *links} if f not in keep]
+        await self._put_back(here, before.tree, delta, links, only=files)
         return sorted(files)
 
     async def name_of(self, path: Path) -> str:
@@ -334,7 +339,8 @@ class WorktreeManager:
             await self._open_repository()
         else:
             await self._new_repository()
-        self._common = (self.root / await self._git("rev-parse", "--git-common-dir")).resolve()
+        if not self._common.is_dir():  # the root is a worktree or a submodule itself
+            self._common = (self.root / await self._git("rev-parse", "--git-common-dir")).resolve()
         self._exclude()
         if _is_link(self._home) or (self._home.exists() and not self._home.is_dir()):
             raise WorkshopError(f"{HOME} is a link or a file. Remove it and try again.")
@@ -351,7 +357,7 @@ class WorktreeManager:
                 await self._git("worktree", "remove", "--force", "--force", str(found))
                 found = None
             if not found:
-                found = self._free_place(INTEGRATION, await self._listed())
+                found = self._free_place(INTEGRATION)
                 await self._git("worktree", "add", "-q", str(found), self._line)
             here = Checkout(found, self._admin(found), self._line)
         self._known[INTEGRATION], self.integration = here, here.path
@@ -362,17 +368,19 @@ class WorktreeManager:
             raise WorkshopError(f"{self.root} is not a git repository. Go to the top folder of one, or run `git init` "
                                 "there and commit your files first.")
         await self._read_settings()
-        if not await self._try("rev-parse", "--verify", "-q", "HEAD^{commit}"):
-            raise WorkshopError(f"{self.root} has no commits yet. Commit your files first, so there is a place to start.")
         start = await self._try("rev-parse", "--verify", "-q", "--end-of-options", f"{self._base}^{{commit}}")
         if not start:
-            raise WorkshopError(f"There is no branch or commit called {self._base!r} here.")
-        if not await self._try("check-ref-format", "--branch", self._line):
+            if await self._try("rev-parse", "--verify", "-q", "HEAD^{commit}"):
+                raise WorkshopError(f"There is no branch or commit called {self._base!r} here.")
+            raise WorkshopError(f"{self.root} has no commits yet. Commit your files first, so there is a place to start.")
+        if self._line.startswith("-"):
             raise WorkshopError(f"{self._line!r} cannot be the name of a branch.")
-        if await self._tip(self._line):
-            await self._claim()
-        else:
+        try:
             await self._begin(start)
+        except WorkshopError:
+            if not await self._tip(self._line):
+                raise
+            await self._claim()
 
     async def _new_repository(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -395,7 +403,7 @@ class WorktreeManager:
     async def _begin(self, commit: str) -> None:
         """Create the integration branch. Its first reflog entry is how a resumed build knows it again."""
         await self._git("update-ref", "--create-reflog", "-m", f"crucible {self._run_id}", f"refs/heads/{self._line}",
-                        commit, "")
+                        commit, "", patient=False)
         self._start = commit
 
     async def _claim(self) -> None:
@@ -459,11 +467,17 @@ class WorktreeManager:
                 found[facts.get("branch", f"detached {path}").removeprefix("refs/heads/")] = path
         return found
 
-    def _admin(self, path: Path) -> Path:
+    def _registered(self, path: Path) -> Path | None:
+        """The folder in which git keeps its own files about the worktree at `path`."""
         for pointer in (self._common / "worktrees").glob("*/gitdir"):
             target = pointer.parent / pointer.read_text("utf-8").strip()
             if os.path.normcase(os.path.abspath(target.parent)) == os.path.normcase(path):
                 return pointer.parent
+        return None
+
+    def _admin(self, path: Path) -> Path:
+        if found := self._registered(path):
+            return found
         raise WorkshopError(f"Git has lost track of {path}. Start the build again.")
 
     async def _find(self, name: str) -> Checkout | None:
@@ -496,16 +510,16 @@ class WorktreeManager:
                 return await self._checkout(branch.removeprefix(prefix))
         raise WorkshopError(f"{path} is not a worktree of this build.")
 
-    def _free_place(self, name: str, listed: dict[str, Path]) -> Path:
+    def _free_place(self, name: str) -> Path:
         """Whatever stands in `name` already, another build's or the user's, stays there."""
         for n in itertools.count(1):
             path = self._home / (name if n == 1 else f"{name}-{n}")
-            if not os.path.lexists(path) and path not in listed.values():
+            if not os.path.lexists(path) and not self._registered(path):
                 return path
 
     @_whole
     async def _add(self, name: str, fresh: bool) -> Checkout:
-        path, branch = self._free_place(name, await self._listed()), self.branch(name)
+        path, branch = self._free_place(name), self.branch(name)
         if not fresh and await self._tip(branch):
             await self._git("worktree", "add", "-q", str(path), branch)
         else:
@@ -557,7 +571,8 @@ class WorktreeManager:
                 raise WorkshopError(f"Setting up the project failed (`{' '.join(command)}`): {words}")
             now = await self._see(here)
             delta = await self._delta(before.tree, now.tree)
-            await self._put_back(here, before.tree, now, only=[f for f, c in delta.items() if c.status != "A"])
+            await self._put_back(here, before.tree, delta, frozenset(),
+                                 only=[f for f, c in delta.items() if c.status != "A"])
             left |= {f: c.oid for f, c in delta.items() if c.status == "A"}
         (here.gitdir / "crucible-ready").write_text(json.dumps({"command": command, "left": left}), "utf-8")
 
@@ -619,11 +634,14 @@ class WorktreeManager:
     async def _delta(self, before: str, after: str) -> dict[str, Change]:
         return _changes(await self._git("diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "-z", before, after))
 
-    async def _put_back(self, here: Checkout, tree: str, now: Snapshot, only: Collection[str]) -> None:
-        delta = {f: c for f, c in (await self._delta(tree, now.tree)).items() if f in only}
+    async def _put_back(
+        self, here: Checkout, tree: str, delta: dict[str, Change], links: Collection[str], only: Collection[str]
+    ) -> None:
+        """Bring the files of `only` back to `tree`; `delta` leads from there to what is on disk now."""
+        delta = {f: c for f, c in delta.items() if f in only}
         gone = [f for f, c in delta.items() if c.status == "A"]
         back = [f for f in delta if f not in gone]
-        links = {f for f in only if f in now.links} | {a for f in back if (a := self._links_above(here.path, f))}
+        links = {f for f in only if f in links} | {a for f in back if (a := self._links_above(here.path, f))}
         for file in [*links, *gone]:
             if not await _insist(functools.partial(_remove_file, here.path / file)):
                 raise WorkshopError(f"{file} is in use by another program, so it could not be removed.")
@@ -663,9 +681,10 @@ class WorktreeManager:
         part, here = await self._find(name), self._known[INTEGRATION]
         if part:
             await self._commit(part, message)
-        tip, before = await self._tip(self.branch(name)), await self._tip(self._line)
-        if not tip:
+        tips = await self._try("rev-parse", f"refs/heads/{self.branch(name)}", f"refs/heads/{self._line}")
+        if not tips:
             raise WorkshopError(f"There is nothing to join for {name}.")
+        tip, before = tips.splitlines()
         self._mark(here.gitdir, before, tip)
         try:
             await self._git("merge", "-q", "--no-ff", "--no-edit", "-m", message, tip, at=here)
@@ -700,10 +719,10 @@ class WorktreeManager:
         self, *args: str, at: Checkout | None = None, index: Path | None = None, stdin: str = "", patient: bool = True
     ) -> str:
         """Run one command in the repository, or in the worktree `at`. Raises WorkshopError."""
-        program = resolve_command("git")
-        if not program:
+        self._program = self._program or resolve_command("git")
+        if not self._program:
             raise WorkshopError("`git` was not found. Install it from https://git-scm.com and try again.")
-        command = [*program, *(x for key, value in self._settings.items() for x in ("-c", f"{key}={value}"))]
+        command = [*self._program, *(x for key, value in self._settings.items() for x in ("-c", f"{key}={value}"))]
         if at:
             command += [f"--git-dir={at.gitdir}", f"--work-tree={at.path}"]
         env = {k: v for k, v in child_env().items()
@@ -712,26 +731,25 @@ class WorktreeManager:
                 "LC_ALL": "C"}
         if index:
             env["GIT_INDEX_FILE"] = str(index)
+        run = functools.partial(
+            subprocess.run, [*command, *args], input=stdin.encode(), capture_output=True, env=env,
+            cwd=at.path if at else self.root, timeout=GIT_SECONDS,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
         for wait in (*PATIENCE[1:], None):
-            lines: list[str] = []
-
-            async def on_line(line: str, into: list[str] = lines) -> None:
-                into.append(line)
-
             try:
-                done = await run_streaming([*command, *args], stdin=stdin, env=env, cwd=at.path if at else self.root,
-                                           timeout=GIT_SECONDS, on_line=on_line)
-            except StreamTimeout as e:
+                done = await _to_the_end(asyncio.to_thread(run))
+            except subprocess.TimeoutExpired as e:
                 raise WorkshopError(f"`git {args[0]}` did not finish in {GIT_SECONDS // 60} minutes.") from e
-            except SpawnError as e:
+            except OSError as e:
                 raise WorkshopError(f"Git could not be started: {e}") from e
+            out, err = (stream.decode("utf-8", "replace").rstrip("\n") for stream in (done.stdout, done.stderr))
             if done.returncode == 0:
-                return "\n".join(lines)
-            if wait is None or not patient or not _BUSY.search(done.stderr_tail):
+                return out
+            if wait is None or not patient or not _BUSY.search(err):
                 break
             await asyncio.sleep(wait)  # the user's own git, or a virus scanner
-        words = done.stderr_tail.strip() or "\n".join(lines).strip() or f"exit code {done.returncode}"
-        raise WorkshopError(f"`git {args[0]}` failed: {words[-600:]}")
+        raise WorkshopError(f"`git {args[0]}` failed: {(err or out or f'exit code {done.returncode}')[-600:]}")
 
 
 def _changes(raw: str) -> dict[str, Change]:
