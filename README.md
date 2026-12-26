@@ -159,6 +159,19 @@ Real, unedited results.
 | A small desktop toy that makes someone who works alone feel accompanied | [Life Class](docs/examples/life-class/CHAMPION_BLUEPRINT.md), an unseen artist who draws your screen in pen while you work ([graveyard](docs/examples/life-class/GRAVEYARD.md)) |
 | An evening at a small-town library that teenagers would choose over staying home | [Signed Blind](docs/examples/signed-blind/CHAMPION_BLUEPRINT.md), where a neighbour signs a promise to obey, leaves the room, and teenagers decide ([graveyard](docs/examples/signed-blind/GRAVEYARD.md)) |
 
+And one that was built, from [a plan of 20 lines](docs/examples/even-steven/PLAN.md): [Even Steven](docs/examples/even-steven/README.md), which
+works out who owes whom after a trip. Five parts, 132 tests, two real flaws found and repaired, in 14 minutes.
+
+```
+Ana   paid  █████████████████████████████████████                  84.50
+      owed  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░                    80.73
+...
+To settle up, 3 payments:
+  Ben pays 3.77 to Ana.
+  Ben pays 6.96 to Cleo.
+  Dan pays 47.32 to Cleo.
+```
+
 ## Without the menus
 
 ```

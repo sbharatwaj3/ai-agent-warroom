@@ -27,7 +27,7 @@ DRAWN = 2.4  # seconds the plan takes to be drawn
 def cost(f: Floor) -> str:
     low, high = f.s.calls
     calls = f"{low} to {high} calls" if high > low else f"{high} calls"
-    return "Nothing is used: this is the demo." if f.s.mock else f"It takes {calls} to your models, on the plans you already have."
+    return "Nothing is used: this is the demo." if f.s.mock else f"It takes {calls} to your models, on the plans you already have. Expect a quarter of an hour at the least."
 
 
 class GateView(CanvasView):
