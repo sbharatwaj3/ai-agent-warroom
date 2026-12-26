@@ -45,7 +45,7 @@ def new_profile(root: Path, stack: Literal["python", "node"], packages: list[str
         primary_language="python" if python else "javascript",
         stack=stack,
         test_command=PYTEST if python else NODE_TEST,
-        setup_command=["uv", "sync"] if python else ["npm", "install"] if packages else [],
+        setup_command=["uv", "sync"] if python else ["npm", "install", "--ignore-scripts"] if packages else [],
         attack_glob="tests/test_gauntlet_*.py" if python else "tests/gauntlet_*.test.js",
     )
 

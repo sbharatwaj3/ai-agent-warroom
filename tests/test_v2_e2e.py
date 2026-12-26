@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from crucible.foundry.scheduler import BuildRequest
 from typer.testing import CliRunner
 
 from crucible import runtime
@@ -15,6 +14,7 @@ from crucible.cli import app
 from crucible.contracts import AgentId, ArenaMode, GateDecision, NodeStatus, PipelineEntryKind
 from crucible.engine.replay import ReplaySession
 from crucible.engine.store import Store
+from crucible.foundry.scheduler import BuildRequest
 from crucible.tui.build_state import BuildState
 
 C, G, P = AgentId.CLAUDE, AgentId.GEMINI, AgentId.GPT
@@ -165,9 +165,9 @@ async def test_a_feature_never_touches_what_the_user_is_working_on(tmp_path):
     assert seen.of("launch_gate_ready")[0].payload["uncommitted_files"] == 2
     changed = git(repo, "diff", "--name-only", f"main...{done.final_branch}").splitlines()
     assert any(name.startswith("quiet_hours/") for name in changed) and "src/bakery/prices.py" not in changed
-    summary = Path(done.pr_summary_path).read_text(encoding="utf-8")
+    summary = Path(done.pr_summary_path).read_text(encoding="utf-8")  # noqa: ASYNC240
     assert "git merge" in summary and done.final_branch in summary
-    assert not any(repo in p.parents for p in [Path(done.pr_summary_path)])
+    assert repo not in Path(done.pr_summary_path).parents
     git(repo, "stash", "-u")
     git(repo, "merge", "-q", done.final_branch)  # and it does go in
 

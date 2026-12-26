@@ -210,6 +210,10 @@ class FoundryScheduler:
             last_seq=events[-1].seq if events else 0, clock_ms=events[-1].timestamp_ms if events else 0,
         )  # fmt: skip
 
+    def duel_order(self, task: WorktreeTask, rules: Sequence[UserDirective]) -> str:
+        """What each side of a duel is told: the same as a single builder."""
+        return prompts.build(self.build.plan, task, rules, shared=self._shared(_Job(task, path=self._keeper.integration)))
+
     # ------------------------------------------------------------ the session
 
     async def run(self, on_event: EventCallback) -> None:

@@ -99,7 +99,7 @@ def test_a_new_node_project_installs_only_when_there_is_something_to_install(tmp
     package = json.loads(toolchain.toolchain_files("node", "p", [])["package.json"])
     assert package["type"] == "module" and "dependencies" not in package
     assert toolchain.new_profile(tmp_path, "node", []).setup_command == []
-    assert toolchain.new_profile(tmp_path, "node", ["ws"]).setup_command == ["npm", "install"]
+    assert toolchain.new_profile(tmp_path, "node", ["ws"]).setup_command == ["npm", "install", "--ignore-scripts"]
     package = json.loads(toolchain.toolchain_files("node", "p", ["ws", "@a/b@^2.1.0"])["package.json"])
     assert package["dependencies"] == {"ws": "*", "@a/b": "^2.1.0"}
 

@@ -19,6 +19,7 @@ from .contracts import (
     ArenaEvent,
     ArenaMode,
     ChampionBlueprint,
+    Emit,
     EventCallback,
     GateDecision,
     IdeationBrief,
@@ -34,7 +35,6 @@ from .foundry.gauntlet import GauntletEngine
 from .foundry.scheduler import BuildRequest, FoundryScheduler
 from .foundry.worktree_mgr import WorktreeManager
 from .prompts import TemplateCompiler
-from .prompts import build as build_prompts
 from .providers.mock_content import DEMO_BRIEF
 from .providers.quota import QuotaManager
 from .providers.registry import Pick, build_providers
@@ -65,13 +65,24 @@ def demo_brief(mode: ArenaMode) -> IdeationBrief:
 # --- the second act ---------------------------------------------------------------------------------
 
 
-def _parts() -> dict:
-    """The real git, tests and seats, as the scheduler wants them."""
-    return {
-        "keeper": WorktreeManager,
-        "checker": lambda keeper: GauntletEngine(keeper, build_prompt=build_prompts.duel_order),
-        "quota": lambda seats, emit: QuotaManager(seats, emit=emit),
-    }
+class _Workshop:
+    """The real git, tests and seats of one build, made when its scheduler asks for them."""
+
+    session: FoundryScheduler
+    seats: QuotaManager
+
+    def tools(self) -> dict:
+        return {"keeper": WorktreeManager, "checker": self._checker, "quota": self._quota}
+
+    def _quota(self, seats: Sequence[AgentId], emit: Emit) -> QuotaManager:
+        self.seats = QuotaManager(seats, emit=emit)
+        return self.seats
+
+    def _checker(self, keeper: WorktreeManager) -> GauntletEngine:
+        request = self.session.request
+        return GauntletEngine(
+            keeper, self.session.duel_order, effort=request.effort, turn_timeout=request.timeout_seconds, note=self.seats.note
+        )
 
 
 def free_folder(parent: Path, name: str) -> Path:
@@ -109,7 +120,9 @@ def build_foundry(
     **going_on,
 ) -> FoundryScheduler:
     providers = build_providers(mock=request.mock, speed=speed, picks=picks, gate=gate)
-    return FoundryScheduler(request, providers, store or Store(), **_parts(), **going_on)
+    workshop = _Workshop()
+    workshop.session = FoundryScheduler(request, providers, store or Store(), **workshop.tools(), **going_on)
+    return workshop.session
 
 
 def resume_foundry(run_id: str, *, picks: Callable[[], Sequence[Pick]], mode: ArenaMode | None = None, speed: float = 1.0) -> FoundryScheduler:
@@ -123,7 +136,9 @@ def resume_foundry(run_id: str, *, picks: Callable[[], Sequence[Pick]], mode: Ar
     run_id = store.resolve_run_id(run_id)
     mock = next(run.mock for run in store.list_runs() if run.run_id == run_id)
     providers = build_providers(mock=mock, speed=speed, picks=None if mock else picks())
-    return FoundryScheduler.resume(run_id, providers, store, mode=mode, **_parts())
+    workshop = _Workshop()
+    workshop.session = FoundryScheduler.resume(run_id, providers, store, mode=mode, **workshop.tools())
+    return workshop.session
 
 
 class ShipSession:
